@@ -1,6 +1,7 @@
 // Bill.jsx
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import { notifyInventorySync, subscribeInventorySync } from '../utils/inventorySync';
 
 const Bill = () => {
   // State management
@@ -25,11 +26,14 @@ const Bill = () => {
 
   // Patient / Doctor information
   const [doctorName, setDoctorName] = useState('');
+  const [doctorRegNo, setDoctorRegNo] = useState('');
   const [patientAge, setPatientAge] = useState('');
   const [patientGender, setPatientGender] = useState('Male');
   const [prescriptionImage, setPrescriptionImage] = useState(null);
   const [isPrescriptionRequired, setIsPrescriptionRequired] = useState(false);
   const [patientName, setPatientName] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState(null);
+  const [savedCustomers, setSavedCustomers] = useState([]);
 
   // Company information
   const [selectedCompany, setSelectedCompany] = useState(null);
@@ -92,7 +96,6 @@ const Bill = () => {
   // Shop details
   const defaultShopDetails = {
     name: 'BAIRAVA MEDICALS',
-    subtitle: 'CHEMISTS & DRUGGISTS',
     address: 'no 175/1(32/1) ,melpatti ponnappan salai , Perambur',
     city: 'Chennai 600011',
     phone: '98401 50118',
@@ -1161,6 +1164,59 @@ const Bill = () => {
     }
   }, [paymentMethod]);
 
+  // Apply fetched or selected customer & patient/doctor details into billing form
+  const applyCustomerDetails = (customer) => {
+    if (!customer) return;
+    setSelectedCustomerId(customer.id || null);
+    setCustomerName(customer.name || customer.patientName || 'Walk-in Customer');
+    setCustomerPhone(customer.phone || '');
+    setCustomerEmail(customer.email || '');
+    setCustomerAddress(customer.address || '');
+    setCustomerGST(customer.gst || '');
+    setCustomerType(customer.customerType || customer.type || 'external');
+    setPatientName(customer.patientName || customer.name || '');
+    setPatientAge(customer.patientAge !== null && customer.patientAge !== undefined ? String(customer.patientAge) : '');
+    setPatientGender(customer.patientGender || 'Male');
+    setDoctorName(customer.doctorName || '');
+    setDoctorRegNo(customer.doctorRegNo || '');
+  };
+
+  // Load saved customers for quick selection on Bill page
+  const loadSavedCustomers = async () => {
+    if (!isAuthenticated) return;
+    try {
+      const response = await api.get('/billing/customers');
+      if (response.data && Array.isArray(response.data.customers)) {
+        setSavedCustomers(response.data.customers);
+      }
+    } catch (err) {
+      console.error('Error loading saved customers:', err);
+    }
+  };
+
+  useEffect(() => {
+    loadSavedCustomers();
+    return subscribeInventorySync((event) => {
+      if (!event?.action || event.action.includes('customer')) {
+        loadSavedCustomers();
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated]);
+
+  const handleSelectSavedCustomer = (customerIdValue) => {
+    if (!customerIdValue) {
+      setSelectedCustomerId(null);
+      return;
+    }
+    const found = savedCustomers.find((c) => String(c.id) === String(customerIdValue));
+    if (found) {
+      applyCustomerDetails(found);
+      setSuccess(`Loaded customer ${found.patientName || found.name}${found.patientId ? ` (${found.patientId})` : ''}`);
+      setTimeout(() => setSuccess(''), 3000);
+    }
+  };
+
   // Fetch customer by phone
   const fetchCustomerByPhone = async (phone) => {
     if (phone.length < 10) return;
@@ -1169,13 +1225,8 @@ const Bill = () => {
     try {
       const response = await api.get(`/billing/customer/${phone}`);
       if (response.data && response.data.exists) {
-        const customer = response.data.customer;
-        setCustomerName(customer.name || 'Walk-in Customer');
-        setCustomerEmail(customer.email || '');
-        setCustomerAddress(customer.address || '');
-        setCustomerGST(customer.gst || '');
-        setCustomerType(customer.type || 'external');
-        setSuccess('Customer found! Details auto-filled.');
+        applyCustomerDetails(response.data.customer);
+        setSuccess('Customer & patient details found and auto-filled.');
         setTimeout(() => setSuccess(''), 3000);
       }
     } catch (err) {
@@ -1483,14 +1534,20 @@ const Bill = () => {
     setError('');
 
     try {
+      const resolvedCustomerName = (customerName && customerName !== 'Walk-in Customer')
+        ? customerName
+        : (patientName.trim() || 'Walk-in Customer');
+
       const billData = {
-        customerName: customerName,
+        customerId: selectedCustomerId,
+        customerName: resolvedCustomerName,
         customerPhone: customerPhone,
         customerEmail: customerEmail,
         customerGST: customerGST,
         customerAddress: customerAddress,
         customerType: customerType === 'internal' ? 'internal' : 'regular',
         doctorName: doctorName,
+        doctorRegNo: doctorRegNo,
         patientName: patientName,
         patientAge: patientAge,
         patientGender: patientGender,
@@ -1515,16 +1572,25 @@ const Bill = () => {
       const response = await api.post('/billing/bills', billData);
 
       if (response.data.success) {
-        setSuccess('Bill saved successfully!');
+        setSuccess(
+          response.data.patientId
+            ? `Bill saved! Customer details synced (${response.data.patientId}).`
+            : 'Bill saved successfully!'
+        );
+        if (response.data.customerId) {
+          setSelectedCustomerId(response.data.customerId);
+        }
         setSavedBillId(response.data.billId);
         setBillNumber(response.data.billNumber);
         setLastGeneratedBill({
           billNumber: response.data.billNumber,
           customerPhone: customerPhone,
-          customerName: customerName
+          customerName: resolvedCustomerName
         });
         setShowWhatsApp(true);
         setBillSaved(true);
+        notifyInventorySync('customer_bill_saved');
+        loadSavedCustomers();
 
         return {
           billId: response.data.billId,
@@ -1985,7 +2051,7 @@ const Bill = () => {
                 </div>
                 <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end;">
                   <div style="border-top: 1px dotted #333; width: 105px; margin-bottom: 3px;"></div>
-                  <strong style="line-height: 1.2;">Supplier Signature</strong>
+                  <strong style="line-height: 1.2;">Signature</strong>
                   <div style="font-size: 8px; color: #444; margin-top: 2px; letter-spacing: 0.2px;">Reg. No: 56700/A1</div>
                 </div>
               </div>
@@ -2344,9 +2410,11 @@ const Bill = () => {
       setCustomerType('external');
       setCustomerDiscount(0);
       setDoctorName('');
+      setDoctorRegNo('');
       setPatientName('');
       setPatientAge('');
       setPatientGender('Male');
+      setSelectedCustomerId(null);
       setPrescriptionImage(null);
       setIsPrescriptionRequired(false);
       setDiscount(0);
@@ -2630,13 +2698,34 @@ const Bill = () => {
 
         {/* Patient / Doctor Section */}
         <div style={{ ...baseStyles.searchSection, marginTop: '20px' }}>
-          <h3 style={{ ...baseStyles.selectedProductsTitle, border: 'none', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: isMobile ? '16px' : '18px' }}>
-            🩺 Patient & Doctor Information
-          </h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+            <h3 style={{ ...baseStyles.selectedProductsTitle, border: 'none', marginBottom: 0, display: 'flex', alignItems: 'center', gap: '8px', fontSize: isMobile ? '16px' : '18px' }}>
+              🩺 Patient & Doctor Information
+            </h3>
+            {savedCustomers.length > 0 && (
+              <select
+                style={{ ...baseStyles.searchInput, width: isMobile ? '100%' : '260px', fontSize: '12px', padding: '6px 10px' }}
+                value={selectedCustomerId || ''}
+                onChange={(e) => handleSelectSavedCustomer(e.target.value)}
+                title="Select a saved customer to auto-fill patient and doctor details"
+              >
+                <option value="">Returning Patient Quick-Fill...</option>
+                {savedCustomers.map((cust) => (
+                  <option key={cust.id} value={cust.id}>
+                    {cust.patientId ? `${cust.patientId} - ` : ''}{cust.patientName || cust.name}{cust.phone ? ` (${cust.phone})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Doctor Name:</label>
               <input type="text" style={baseStyles.searchInput} value={doctorName} onChange={(e) => setDoctorName(e.target.value)} placeholder="Dr. Name" />
+            </div>
+            <div style={baseStyles.searchBox}>
+              <label style={baseStyles.searchLabel}>Doctor Reg. No.:</label>
+              <input type="text" style={baseStyles.searchInput} value={doctorRegNo} onChange={(e) => setDoctorRegNo(e.target.value)} placeholder="e.g., TNMC-12345" />
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
@@ -2645,11 +2734,24 @@ const Bill = () => {
               <input type="text" style={baseStyles.searchInput} value={patientName} onChange={(e) => setPatientName(e.target.value)} placeholder="Patient Name" />
             </div>
             <div style={baseStyles.searchBox}>
-              <label style={baseStyles.searchLabel}>Patient Age:</label>
-              <input type="number" style={baseStyles.searchInput} value={patientAge} onChange={(e) => setPatientAge(e.target.value)} placeholder="Age" />
+              <label style={baseStyles.searchLabel}>
+                Patient / Customer Mobile:{fetchingCustomer ? ' (Searching...)' : ''}
+              </label>
+              <input
+                type="text"
+                style={baseStyles.searchInput}
+                value={customerPhone}
+                onChange={handlePhoneChange}
+                placeholder="10-digit Mobile No."
+                maxLength={10}
+              />
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
+            <div style={baseStyles.searchBox}>
+              <label style={baseStyles.searchLabel}>Patient Age:</label>
+              <input type="number" style={baseStyles.searchInput} value={patientAge} onChange={(e) => setPatientAge(e.target.value)} placeholder="Age" />
+            </div>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Patient Gender:</label>
               <select style={baseStyles.searchInput} value={patientGender} onChange={(e) => setPatientGender(e.target.value)}>
@@ -2658,6 +2760,10 @@ const Bill = () => {
                 <option value="Other">Other</option>
               </select>
             </div>
+          </div>
+          <div style={{ ...baseStyles.searchBox, marginBottom: '15px' }}>
+            <label style={baseStyles.searchLabel}>Patient Address (Optional):</label>
+            <input type="text" style={baseStyles.searchInput} value={customerAddress} onChange={(e) => setCustomerAddress(e.target.value)} placeholder="Address for customer record" />
           </div>
           <div style={{ ...baseStyles.searchBox, border: isPrescriptionRequired ? '2px solid #ef4444' : '1px solid #ddd', padding: '10px', borderRadius: '8px', background: isPrescriptionRequired ? '#fef2f2' : 'transparent' }}>
             <label style={{ ...baseStyles.searchLabel, color: isPrescriptionRequired ? '#ef4444' : '#333' }}>
@@ -2724,7 +2830,7 @@ const Bill = () => {
                   <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}><strong>Date:</strong> {currentDate}</span>
                 </div>
                 <div style={{ fontSize: isMobile ? '9px' : '10px', marginBottom: '8px' }}>
-                  <strong>Dr.</strong>&nbsp;{doctorName}
+                  <strong>Dr.</strong>&nbsp;{doctorName}{doctorRegNo ? ` (Reg: ${doctorRegNo})` : ''}
                   <div style={{ borderBottom: '1px dotted #999', marginTop: '4px' }}></div>
                 </div>
                 <div style={{ fontSize: isMobile ? '9px' : '10px', marginBottom: '8px' }}>
@@ -2973,7 +3079,7 @@ const Bill = () => {
                   </div>
                   <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
                     <div style={{ borderTop: '1px dotted #333', width: '95px', marginBottom: '3px' }}></div>
-                    <span style={{ fontWeight: 'bold', lineHeight: 1.2 }}>Supplier Signature</span>
+                    <span style={{ fontWeight: 'bold', lineHeight: 1.2 }}>Signature</span>
                     <span style={{ fontSize: isMobile ? '6.5px' : '7.5px', color: '#444', marginTop: '2px', letterSpacing: '0.2px' }}>
                       Reg. No: 56700/A1
                     </span>

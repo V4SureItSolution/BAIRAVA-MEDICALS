@@ -1,6 +1,7 @@
 from app.models.attendance import Attendance
 from app.models.billing import Bill, BillItem, Payment
 from app.models.current_company import Company
+from app.models.customer import Customer
 from app.models.discount import DiscountRange, DiscountLog  
 from app.models.employee import Employee
 from app.models.invoice import Invoice, InvoiceItem
@@ -19,6 +20,7 @@ __all__ = [
     'Bill',
     'BillItem',
     'Company',
+    'Customer',
     'Payment',
     'DiscountRange',  
     'DiscountLog',

@@ -1,7 +1,9 @@
 from flask import Blueprint, request, jsonify, make_response
 from app.models.billing import Bill, BillItem, Payment
+from app.models.customer import Customer
 from app.models.product import Product
 from app.models.current_company import Company
+from app.services.customer_sync import upsert_customer_from_bill_data
 from app import db
 from sqlalchemy import or_, and_, func, text
 from datetime import datetime, timedelta, timezone
@@ -116,19 +118,48 @@ def get_product_by_barcode(barcode):
 # ------------------ GET CUSTOMER BY PHONE NUMBER ------------------
 @billing_bp.route("/billing/customer/<string:phone_number>", methods=["GET"])
 def get_customer_by_phone(phone_number):
-    """Get customer details by phone number to check for duplicates"""
+    """Get customer, patient, and doctor details by phone number."""
     try:
         if not phone_number:
             return jsonify({"error": "Phone number is required"}), 400
-        
-        # Find existing bills with this phone number (get the most recent)
-        existing_customer = Bill.query.filter_by(customer_phone=phone_number).order_by(Bill.created_at.desc()).first()
-        
+
+        clean_phone = phone_number.strip()
+        customer = Customer.query.filter(func.trim(Customer.phone) == clean_phone).first()
+        if customer:
+            return jsonify({
+                'exists': True,
+                'customer': {
+                    'id': customer.id,
+                    'patientId': customer.patient_id or f"PAT-{customer.id:04d}",
+                    'name': customer.name,
+                    'patientName': customer.patient_name or customer.name,
+                    'patientAge': customer.patient_age,
+                    'patientGender': customer.patient_gender or '',
+                    'doctorName': customer.doctor_name or '',
+                    'doctorRegNo': customer.doctor_reg_no or '',
+                    'phone': customer.phone or clean_phone,
+                    'email': customer.email or '',
+                    'gst': customer.gst or '',
+                    'address': customer.address or '',
+                    'type': customer.customer_type or 'regular'
+                }
+            }), 200
+
+        # Fallback to most recent bill with this phone number
+        existing_customer = Bill.query.filter_by(customer_phone=clean_phone).order_by(Bill.created_at.desc()).first()
+
         if existing_customer:
             return jsonify({
                 'exists': True,
                 'customer': {
+                    'id': existing_customer.customer_id,
+                    'patientId': None,
                     'name': existing_customer.customer_name,
+                    'patientName': existing_customer.patient_name or existing_customer.customer_name,
+                    'patientAge': existing_customer.patient_age,
+                    'patientGender': existing_customer.patient_gender or '',
+                    'doctorName': existing_customer.doctor_name or '',
+                    'doctorRegNo': existing_customer.doctor_reg_no or '',
                     'phone': existing_customer.customer_phone,
                     'email': existing_customer.customer_email or '',
                     'gst': existing_customer.customer_gst or '',
@@ -141,7 +172,7 @@ def get_customer_by_phone(phone_number):
                 'exists': False,
                 'customer': None
             }), 200
-            
+
     except Exception as e:
         print(f"Get customer error: {str(e)}")
         return jsonify({"error": "Failed to fetch customer details"}), 400
@@ -150,9 +181,17 @@ def get_customer_by_phone(phone_number):
 # ------------------ GET ALL CUSTOMERS (for quick selection) ------------------
 @billing_bp.route("/billing/customers", methods=["GET"])
 def get_all_customers():
-    """Get unique customers from bill history"""
+    """Get saved customers for quick selection during billing."""
     try:
-        # Get unique customers from bills
+        saved_customers = Customer.query.order_by(Customer.updated_at.desc(), Customer.id.desc()).limit(100).all()
+        if saved_customers:
+            result = [c.to_dict() for c in saved_customers]
+            return jsonify({
+                'success': True,
+                'customers': result
+            }), 200
+
+        # Fallback to unique customers from bills
         customers = db.session.query(
             Bill.customer_name,
             Bill.customer_phone,
@@ -163,10 +202,10 @@ def get_all_customers():
             func.count(Bill.id).label('bill_count'),
             func.max(Bill.created_at).label('last_visit')
         ).filter(Bill.customer_phone.isnot(None), Bill.customer_phone != '')\
-         .group_by(Bill.customer_name, Bill.customer_phone, Bill.customer_email, 
+         .group_by(Bill.customer_name, Bill.customer_phone, Bill.customer_email,
                    Bill.customer_gst, Bill.customer_address, Bill.customer_type)\
          .order_by(func.max(Bill.created_at).desc()).limit(50).all()
-        
+
         result = [{
             'name': c[0],
             'phone': c[1],
@@ -177,12 +216,12 @@ def get_all_customers():
             'billCount': c[6],
             'lastVisit': c[7].isoformat() if c[7] else None
         } for c in customers]
-        
+
         return jsonify({
             'success': True,
             'customers': result
         }), 200
-        
+
     except Exception as e:
         print(f"Get customers error: {str(e)}")
         return jsonify({"error": "Failed to fetch customers"}), 400
@@ -207,19 +246,31 @@ def create_bill():
         bill.bill_number = generate_unique_bill_number()
         
         # Customer Information
-        bill.customer_name = data.get('customerName', 'Walk-in Customer')
-        bill.customer_phone = data.get('customerPhone', '')
-        bill.customer_email = data.get('customerEmail', '')
-        bill.customer_gst = data.get('customerGST', '')
-        bill.customer_address = data.get('customerAddress', '')
+        raw_cust_name = (data.get('customerName') or '').strip()
+        raw_patient_name = (data.get('patientName') or '').strip()
+        resolved_cust_name = raw_cust_name
+        if (not resolved_cust_name or resolved_cust_name.lower() == 'walk-in customer') and raw_patient_name:
+            resolved_cust_name = raw_patient_name
+        bill.customer_name = resolved_cust_name or 'Walk-in Customer'
+        bill.customer_phone = (data.get('customerPhone') or '').strip()
+        bill.customer_email = (data.get('customerEmail') or '').strip()
+        bill.customer_gst = (data.get('customerGST') or '').strip()
+        bill.customer_address = (data.get('customerAddress') or '').strip()
         bill.customer_type = data.get('customerType', 'regular')
-        
+
         # Patient/Doctor Information
-        bill.doctor_name = data.get('doctorName', '')
-        bill.patient_name = data.get('patientName', '')
+        bill.doctor_name = (data.get('doctorName') or '').strip()
+        bill.doctor_reg_no = (data.get('doctorRegNo') or '').strip()
+        bill.patient_name = raw_patient_name
         patient_age = data.get('patientAge', None)
         bill.patient_age = int(patient_age) if patient_age not in (None, '', 0, '0') else None
         bill.patient_gender = data.get('patientGender', '')
+        bill.prescription_image = data.get('prescriptionImage', None)
+
+        # Upsert and link Customer record automatically
+        linked_customer = upsert_customer_from_bill_data(data)
+        if linked_customer is not None:
+            bill.customer_id = linked_customer.id
         
         # Company Information - Fetch and store snapshot
         company_id = data.get('companyId')
@@ -337,6 +388,8 @@ def create_bill():
             'message': 'Bill created successfully',
             'billNumber': bill.bill_number,
             'billId': bill.id,
+            'customerId': bill.customer_id,
+            'patientId': linked_customer.patient_id if linked_customer else None,
             'total': round(bill.total, 2),
             'changeAmount': round(bill.change_amount, 2),
             'items': items_added
@@ -359,16 +412,37 @@ def update_customer_info(phone_number):
         if not phone_number:
             return jsonify({"error": "Phone number is required"}), 400
         
-        # Find all bills with this phone number and update customer info
+        # Find customer record and bills with this phone number
+        customer_rec = Customer.query.filter(func.trim(Customer.phone) == phone_number.strip()).first()
         existing_bills = Bill.query.filter_by(customer_phone=phone_number).all()
-        
-        if not existing_bills:
+
+        if not existing_bills and not customer_rec:
             return jsonify({"error": "Customer not found"}), 404
-        
+
+        if customer_rec:
+            if data.get('name'):
+                customer_rec.name = data.get('name')
+            if data.get('patientName'):
+                customer_rec.patient_name = data.get('patientName')
+            if 'email' in data:
+                customer_rec.email = data.get('email')
+            if 'gst' in data:
+                customer_rec.gst = data.get('gst')
+            if 'address' in data:
+                customer_rec.address = data.get('address')
+            if data.get('type'):
+                customer_rec.customer_type = data.get('type')
+            if 'doctorName' in data:
+                customer_rec.doctor_name = data.get('doctorName')
+            if 'doctorRegNo' in data:
+                customer_rec.doctor_reg_no = data.get('doctorRegNo')
+
         # Update all records with new information
         for bill in existing_bills:
             if data.get('name'):
                 bill.customer_name = data.get('name')
+            if data.get('patientName'):
+                bill.patient_name = data.get('patientName')
             if data.get('email'):
                 bill.customer_email = data.get('email')
             if data.get('gst'):
@@ -377,20 +451,25 @@ def update_customer_info(phone_number):
                 bill.customer_address = data.get('address')
             if data.get('type'):
                 bill.customer_type = data.get('type')
-        
+            if data.get('doctorName'):
+                bill.doctor_name = data.get('doctorName')
+            if data.get('doctorRegNo'):
+                bill.doctor_reg_no = data.get('doctorRegNo')
+
         db.session.commit()
-        
+
+        ref_cust = customer_rec.to_dict() if customer_rec else {
+            'name': existing_bills[0].customer_name,
+            'phone': existing_bills[0].customer_phone,
+            'email': existing_bills[0].customer_email,
+            'gst': existing_bills[0].customer_gst,
+            'address': existing_bills[0].customer_address,
+            'type': existing_bills[0].customer_type
+        }
         return jsonify({
             'success': True,
             'message': 'Customer information updated successfully',
-            'customer': {
-                'name': existing_bills[0].customer_name,
-                'phone': existing_bills[0].customer_phone,
-                'email': existing_bills[0].customer_email,
-                'gst': existing_bills[0].customer_gst,
-                'address': existing_bills[0].customer_address,
-                'type': existing_bills[0].customer_type
-            }
+            'customer': ref_cust
         }), 200
         
     except Exception as e:
@@ -606,8 +685,11 @@ def get_all_bills():
             bills.append({
                 'id': bill.id,
                 'billNumber': bill.bill_number,
+                'customerId': bill.customer_id,
                 'customerName': bill.customer_name,
-                'patientName': bill.patient_name, 
+                'patientName': bill.patient_name,
+                'doctorName': bill.doctor_name,
+                'doctorRegNo': bill.doctor_reg_no,
                 'customerPhone': bill.customer_phone,
                 'customerType': bill.customer_type,
                 'customerGST': bill.customer_gst,

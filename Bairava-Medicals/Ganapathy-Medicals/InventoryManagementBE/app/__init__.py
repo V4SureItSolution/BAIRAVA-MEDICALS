@@ -37,6 +37,7 @@ def create_app():
     from app.routes.login_routes import login_bp
     from app.routes.product_routes import product_bp
     from app.routes.billing_routes import billing_bp
+    from app.routes.customer_routes import customer_bp
     from app.routes.supplier_routes import supplier_bp
     from app.routes.supplier_invoice_routes import supplier_invoice_bp
     from app.routes.quotation_routes import quotation_bp
@@ -54,6 +55,7 @@ def create_app():
     app.register_blueprint(login_bp, url_prefix="/api")
     app.register_blueprint(product_bp, url_prefix="/api")
     app.register_blueprint(billing_bp, url_prefix="/api")
+    app.register_blueprint(customer_bp, url_prefix="/api")
     app.register_blueprint(supplier_bp)
     app.register_blueprint(supplier_invoice_bp)
     app.register_blueprint(quotation_bp, url_prefix='/api')

@@ -13,6 +13,7 @@ class Bill(db.Model):
     bill_number = db.Column(db.String(50), unique=True, nullable=False)
     
     # Customer Information
+    customer_id = db.Column(db.Integer, db.ForeignKey('customers.id', ondelete='SET NULL'), nullable=True)
     customer_name = db.Column(db.String(100), nullable=False, default='Walk-in Customer')
     customer_phone = db.Column(db.String(20))
     customer_email = db.Column(db.String(100))
@@ -108,6 +109,7 @@ class Bill(db.Model):
         return {
             'id': self.id,
             'billNumber': self.bill_number,
+            'customerId': self.customer_id,
             'patientName': self.patient_name,
             'customer': {
                 'name': self.customer_name,
