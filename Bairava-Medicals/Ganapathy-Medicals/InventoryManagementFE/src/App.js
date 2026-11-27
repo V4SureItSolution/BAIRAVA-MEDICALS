@@ -27,6 +27,7 @@ import DiscountPage from "./components/DiscountPage"; // Import the discount pag
 import CurrentCompany from "./components/CurrentCompany";
 import EnquiryPage from "./components/Enquiry";
 import StoragePage from "./components/StoragePage";
+import AdditionalInfo from "./components/AdditionalInfo";
 
 import CustomerPage from "./components/Customer";
 import EmployeeBill from "./components/EmployeeBill";
@@ -98,6 +99,13 @@ function Layout() {
           <Route path="/quotation" element={<Quotation />} />
           <Route path="/userSettings" element={<UserSettings />} />
           <Route path="/storage" element={<StoragePage />} />
+          <Route path="/additional-info" element={<AdditionalInfo />} />
+          <Route path="/additional_info" element={<AdditionalInfo />} />
+          <Route path="/additionalinfo" element={<AdditionalInfo />} />
+          <Route path="/additional-information" element={<AdditionalInfo />} />
+          <Route path="/AdditionalInfo" element={<AdditionalInfo />} />
+          <Route path="/notes" element={<AdditionalInfo />} />
+          <Route path="/software-notes" element={<AdditionalInfo />} />
 
           <Route path="/discount" element={<DiscountPage />} />
           <Route path="/Company" element={<CurrentCompany />} />

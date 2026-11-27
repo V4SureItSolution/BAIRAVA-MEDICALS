@@ -43,6 +43,7 @@ import {
   FaCalendarTimes,
   FaHdd,
   FaTimes,
+  FaBook,
 } from "react-icons/fa";
 
 // ── Responsive hook ──
@@ -82,6 +83,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
   const userType = user?.user_type || "";
 
   const hasPermission = (submodule_id) => {
+    if (submodule_id === "additional_info") return true;
     const isAdmin = userType?.toLowerCase() === "admin";
     if (isAdmin) return true;
     if (!Array.isArray(userPermissions)) return false;
@@ -250,13 +252,19 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
 
         <div style={styles.navContainer}>
           {/* Main Navigation */}
-          {isSectionVisible(["dashboard"]) && (
+          {isSectionVisible(["dashboard", "additional_info"]) && (
             <>
               <div style={styles.sectionTitle}>Main</div>
               {hasPermission("dashboard") && (
                 <NavLink to="/dashboard" style={getLinkStyle} onClick={handleNavClick}>
                   <FaTachometerAlt style={styles.icon} />
                   <span style={styles.text}>Dashboard</span>
+                </NavLink>
+              )}
+              {hasPermission("additional_info") && (
+                <NavLink to="/additional-info" style={getLinkStyle} onClick={handleNavClick}>
+                  <FaBook style={styles.icon} />
+                  <span style={styles.text}>Additional Info</span>
                 </NavLink>
               )}
             </>

@@ -13,7 +13,8 @@ MODULES_JSON = {
       "id": "main",
       "name": "Main",
       "submodules": [
-        { "id": "dashboard", "name": "Dashboard" }
+        { "id": "dashboard", "name": "Dashboard" },
+        { "id": "additional_info", "name": "Additional Info / Notes" }
       ]
     },
     {

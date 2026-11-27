@@ -14,6 +14,7 @@ from app.models.supplier_invoice import SupplierInvoice, SupplierInvoiceItem
 from app.models.usertype import UserType
 from app.models.enquiry import Enquiry
 from app.models.storage import StorageFile
+from app.models.additional_info import AdditionalInfoNote
 
 __all__ = [
     'Attendance',
@@ -25,6 +26,7 @@ __all__ = [
     'DiscountRange',  
     'DiscountLog',
     'StorageFile',
+    'AdditionalInfoNote',
     'Employee',
     'Invoice',
     'InvoiceItem',

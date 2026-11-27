@@ -51,6 +51,7 @@ def create_app():
     from app.routes.Check_permissions_routes import check_permissions_bp
     from app.routes.restore_permissions_routes import restore_permissions_bp
     from app.routes.storage_routes import storage_bp
+    from app.routes.additional_info_routes import additional_info_bp
 
     app.register_blueprint(login_bp, url_prefix="/api")
     app.register_blueprint(product_bp, url_prefix="/api")
@@ -69,6 +70,8 @@ def create_app():
     app.register_blueprint(check_permissions_bp)
     app.register_blueprint(restore_permissions_bp)
     app.register_blueprint(storage_bp, url_prefix='/api')
+    app.register_blueprint(additional_info_bp, url_prefix='/api')
+    app.register_blueprint(additional_info_bp, name='additional_info_direct')
 
     # Health Check Route
     @app.route('/api/health', methods=['GET'])

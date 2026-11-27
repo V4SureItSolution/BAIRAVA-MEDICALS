@@ -1911,55 +1911,9 @@ const SupplierPage = () => {
                         <span style={{ fontWeight: '600', color: '#10b981' }}>₹{(item.buy_price || 0).toFixed(2)}</span>
                       </td>
                       <td style={styles.td}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <button
-                            type="button"
-                            onClick={() => adjustItemQuantity(item, -1)}
-                            disabled={loading || (item.quantity || 0) <= 0}
-                            title="Decrease quantity (deducts from Medicine page)"
-                            style={{
-                              width: '26px',
-                              height: '26px',
-                              borderRadius: '6px',
-                              border: '1px solid #475569',
-                              backgroundColor: '#0f172a',
-                              color: (item.quantity || 0) <= 0 ? '#475569' : '#f87171',
-                              cursor: (item.quantity || 0) <= 0 ? 'not-allowed' : 'pointer',
-                              fontWeight: '700',
-                              fontSize: '14px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            −
-                          </button>
-                          <span style={{ ...styles.quantityBadge, minWidth: '32px', textAlign: 'center', backgroundColor: '#0f172a', border: '1px solid #334155' }}>
-                            {item.quantity || 0}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => adjustItemQuantity(item, 1)}
-                            disabled={loading}
-                            title="Increase quantity (adds to Medicine page)"
-                            style={{
-                              width: '26px',
-                              height: '26px',
-                              borderRadius: '6px',
-                              border: '1px solid #475569',
-                              backgroundColor: '#0f172a',
-                              color: '#34d399',
-                              cursor: 'pointer',
-                              fontWeight: '700',
-                              fontSize: '14px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            +
-                          </button>
-                        </div>
+                        <span style={{ ...styles.quantityBadge, minWidth: '32px', textAlign: 'center', backgroundColor: '#0f172a', border: '1px solid #334155', display: 'inline-block' }}>
+                          {item.quantity || 0}
+                        </span>
                       </td>
                       {!isMobile && <td style={styles.td}>
                         {item.attachment ? (

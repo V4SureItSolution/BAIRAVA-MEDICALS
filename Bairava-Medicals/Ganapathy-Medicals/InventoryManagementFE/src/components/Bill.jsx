@@ -2658,24 +2658,15 @@ const Bill = () => {
                     {product.quantity === 0 && <span style={{ fontSize: isMobile ? '8px' : '9px', color: '#856404' }}>(Zero qty)</span>}
                   </div>
                   <div style={baseStyles.itemPrice}>₹{product.sellPrice}</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '2px' : '3px' }}>
-                    <button
-                      style={{ width: isMobile ? '28px' : '22px', height: isMobile ? '28px' : '22px', border: '1px solid #ccc', borderRadius: '3px', background: '#f0f0f0', cursor: 'pointer', fontWeight: 'bold', fontSize: isMobile ? '16px' : '14px', lineHeight: '1', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                      onClick={() => updateQuantity(product.id, product.quantity - 1)}
-                    >−</button>
+                  <div style={{ display: 'flex', alignItems: 'center' }}>
                     <input
                       type="number"
-                      style={{ ...baseStyles.itemQuantity, width: isMobile ? '55px' : '45px', fontSize: isMobile ? '14px' : 'inherit' }}
+                      style={{ ...baseStyles.itemQuantity, width: isMobile ? '65px' : '55px', textAlign: 'center', fontSize: isMobile ? '14px' : 'inherit' }}
                       value={product.quantity}
                       min="0"
                       max={product.maxQuantity}
                       onChange={(e) => updateQuantity(product.id, e.target.value)}
                     />
-                    <button
-                      style={{ width: isMobile ? '28px' : '22px', height: isMobile ? '28px' : '22px', border: '1px solid #ccc', borderRadius: '3px', background: '#f0f0f0', cursor: 'pointer', fontWeight: 'bold', fontSize: isMobile ? '16px' : '14px', lineHeight: '1', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                      onClick={() => updateQuantity(product.id, product.quantity + 1)}
-                      disabled={product.quantity >= product.maxQuantity}
-                    >+</button>
                   </div>
                   <div style={baseStyles.itemTotal}>₹{product.total.toFixed(2)}</div>
                   <button
