@@ -1,0 +1,422 @@
+from flask import Blueprint, request, jsonify
+from app.models.product import Product
+from app.models.supplier import Supplier, Item
+from app.models.supplier_invoice import SupplierInvoiceItem
+from app.services.inventory_sync import reconcile_pending_supplier_items
+from app import db
+
+
+product_bp = Blueprint("product_bp", __name__)
+
+
+def _clean_str(val):
+    return str(val).strip() if val is not None else ""
+
+
+def _parse_float(val, default=0.0):
+    if val in (None, ""):
+        return default
+    return float(val)
+
+
+def _parse_int(val, default=0):
+    if val in (None, ""):
+        return default
+    return int(float(val))
+
+
+def _parse_supplier_id(data):
+    if "supplierId" in data:
+        raw = data.get("supplierId")
+    elif "supplier_id" in data:
+        raw = data.get("supplier_id")
+    else:
+        return None, False
+
+    if raw in (None, ""):
+        return None, True
+
+    sup_id = int(raw)
+    if db.session.get(Supplier, sup_id) is None:
+        raise ValueError(f"Supplier {sup_id} not found")
+    return sup_id, True
+
+
+# Validation function
+def validate_product_data(data, partial=False):
+    errors = []
+
+    if not partial:
+        if not _clean_str(data.get("name")):
+            errors.append("Product name is required")
+    elif "name" in data and not _clean_str(data.get("name")):
+        errors.append("Product name cannot be empty")
+
+    if not partial or "buyPrice" in data:
+        try:
+            buy_price = _parse_float(data.get("buyPrice"), 0.0)
+            if buy_price < 0:
+                errors.append("Buy price cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid buy price")
+
+    if not partial or "sellPrice" in data:
+        try:
+            sell_price = _parse_float(data.get("sellPrice"), 0.0)
+            if sell_price < 0:
+                errors.append("Sell price cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid sell price")
+
+    if "mrp" in data and data.get("mrp") not in (None, ""):
+        try:
+            mrp = float(data.get("mrp"))
+            if mrp < 0:
+                errors.append("MRP cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid MRP")
+
+    if not partial or "quantity" in data:
+        try:
+            quantity = _parse_int(data.get("quantity"), 0)
+            if quantity < 0:
+                errors.append("Quantity cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid quantity")
+
+    return errors
+
+
+# ------------------ CREATE PRODUCT ------------------
+@product_bp.route("/products", methods=["POST"])
+def create_product():
+    try:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid or missing JSON payload"}), 400
+
+        errors = validate_product_data(data, partial=False)
+        if errors:
+            return jsonify({"errors": errors}), 400
+
+        supplier_id, _ = _parse_supplier_id(data)
+        raw_mrp = data.get("mrp")
+
+        product = Product(
+            name=_clean_str(data.get("name")),
+            batch_no=_clean_str(data.get("batchNo")),
+            expiry_date=_clean_str(data.get("expiryDate")),
+            manufacturer=_clean_str(data.get("manufacturer")),
+            hsn_code=_clean_str(data.get("hsnCode")),
+            gst_rate=_parse_float(data.get("gstRate"), 0.0),
+            category=_clean_str(data.get("category")),
+            composition=_clean_str(data.get("composition")),
+            model=_clean_str(data.get("model")),
+            type=_clean_str(data.get("type")),
+            buy_price=_parse_float(data.get("buyPrice"), 0.0),
+            sell_price=_parse_float(data.get("sellPrice"), 0.0),
+            mrp=float(raw_mrp) if raw_mrp not in (None, "") else None,
+            quantity=_parse_int(data.get("quantity"), 0),
+            rack_no=_clean_str(data.get("rackNo")) or None,
+            shelf_no=_clean_str(data.get("shelfNo")) or None,
+            is_prescription_required=bool(data.get("isPrescriptionRequired", False)),
+            storage_conditions=_clean_str(data.get("storageConditions")) or None,
+            reorder_level=_parse_int(data.get("reorderLevel"), 10),
+            supplier_id=supplier_id,
+        )
+
+        product.calculate_values()
+
+        db.session.add(product)
+        db.session.commit()
+
+        return jsonify(product.to_dict()), 201
+
+    except ValueError as ve:
+        db.session.rollback()
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ GET ALL PRODUCTS ------------------
+@product_bp.route("/products", methods=["GET"])
+def get_products():
+    try:
+        try:
+            reconcile_pending_supplier_items()
+        except Exception as sync_err:
+            db.session.rollback()
+            print(f"Warning during legacy supplier item reconciliation: {sync_err}")
+
+        page = max(1, request.args.get("page", 1, type=int) or 1)
+        per_page = max(1, min(1000, request.args.get("per_page", 10, type=int) or 10))
+
+        product_type = request.args.get("type")
+        supplier_id = request.args.get("supplier_id", type=int)
+        search = (request.args.get("search") or "").strip()
+        min_price = request.args.get("min_price", type=float)
+        max_price = request.args.get("max_price", type=float)
+
+        query = Product.query
+
+        if product_type:
+            query = query.filter_by(type=product_type)
+        if supplier_id is not None:
+            query = query.filter_by(supplier_id=supplier_id)
+        if search:
+            pattern = f"%{search}%"
+            query = query.filter(
+                db.or_(
+                    Product.name.ilike(pattern),
+                    Product.model.ilike(pattern),
+                    Product.type.ilike(pattern),
+                    Product.batch_no.ilike(pattern),
+                    Product.manufacturer.ilike(pattern),
+                    Product.composition.ilike(pattern),
+                )
+            )
+        if min_price is not None:
+            query = query.filter(Product.sell_price >= min_price)
+        if max_price is not None:
+            query = query.filter(Product.sell_price <= max_price)
+
+        pagination = query.paginate(page=page, per_page=per_page, error_out=False)
+
+        return jsonify({
+            "items": [p.to_dict() for p in pagination.items],
+            "total": pagination.total,
+            "pages": pagination.pages,
+            "current_page": page,
+            "per_page": per_page,
+        }), 200
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ GET SINGLE PRODUCT ------------------
+@product_bp.route("/products/<int:id>", methods=["GET"])
+def get_product(id):
+    try:
+        product = db.session.get(Product, id)
+        if not product:
+            return jsonify({"error": "Product not found"}), 404
+        return jsonify(product.to_dict()), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ UPDATE PRODUCT ------------------
+@product_bp.route("/products/<int:id>", methods=["PUT"])
+def update_product(id):
+    try:
+        product = db.session.get(Product, id)
+        if not product:
+            return jsonify({"error": "Product not found"}), 404
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Invalid or missing JSON payload"}), 400
+
+        errors = validate_product_data(data, partial=True)
+        if errors:
+            return jsonify({"errors": errors}), 400
+
+        if "name" in data:
+            product.name = _clean_str(data.get("name"))
+        if "batchNo" in data:
+            product.batch_no = _clean_str(data.get("batchNo"))
+        if "expiryDate" in data:
+            product.expiry_date = _clean_str(data.get("expiryDate"))
+        if "manufacturer" in data:
+            product.manufacturer = _clean_str(data.get("manufacturer"))
+        if "hsnCode" in data:
+            product.hsn_code = _clean_str(data.get("hsnCode"))
+        if "gstRate" in data:
+            product.gst_rate = _parse_float(data.get("gstRate"), 0.0)
+        if "category" in data:
+            product.category = _clean_str(data.get("category"))
+        if "composition" in data:
+            product.composition = _clean_str(data.get("composition"))
+        if "model" in data:
+            product.model = _clean_str(data.get("model"))
+        if "type" in data:
+            product.type = _clean_str(data.get("type"))
+        if "buyPrice" in data:
+            product.buy_price = _parse_float(data.get("buyPrice"), 0.0)
+        if "sellPrice" in data:
+            product.sell_price = _parse_float(data.get("sellPrice"), 0.0)
+        if "mrp" in data:
+            raw_mrp = data.get("mrp")
+            product.mrp = float(raw_mrp) if raw_mrp not in (None, "") else None
+        if "quantity" in data:
+            product.quantity = _parse_int(data.get("quantity"), 0)
+        if "rackNo" in data:
+            product.rack_no = _clean_str(data.get("rackNo")) or None
+        if "shelfNo" in data:
+            product.shelf_no = _clean_str(data.get("shelfNo")) or None
+        if "isPrescriptionRequired" in data:
+            product.is_prescription_required = bool(data.get("isPrescriptionRequired"))
+        if "storageConditions" in data:
+            product.storage_conditions = _clean_str(data.get("storageConditions")) or None
+        if "reorderLevel" in data:
+            product.reorder_level = _parse_int(data.get("reorderLevel"), 10)
+
+        supplier_id, has_supplier = _parse_supplier_id(data)
+        if has_supplier:
+            product.supplier_id = supplier_id
+
+        product.calculate_values()
+
+        db.session.commit()
+
+        return jsonify(product.to_dict()), 200
+
+    except ValueError as ve:
+        db.session.rollback()
+        return jsonify({"error": str(ve)}), 400
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ DELETE PRODUCT ------------------
+@product_bp.route("/products/<int:id>", methods=["DELETE"])
+def delete_product(id):
+    try:
+        product = db.session.get(Product, id)
+        if not product:
+            return jsonify({"error": "Product not found"}), 404
+
+        Item.query.filter_by(product_id=id).update(
+            {"product_id": None}, synchronize_session=False
+        )
+        SupplierInvoiceItem.query.filter_by(product_id=id).update(
+            {"product_id": None}, synchronize_session=False
+        )
+
+        db.session.delete(product)
+        db.session.commit()
+
+        return jsonify({"message": "Product deleted successfully"}), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ BULK CREATE PRODUCTS ------------------
+@product_bp.route("/products/bulk", methods=["POST"])
+def bulk_create_products():
+    try:
+        data = request.get_json(silent=True) or {}
+        products = data.get("products", [])
+
+        if not products:
+            return jsonify({"error": "No products provided"}), 400
+
+        created_products = []
+        errors = []
+
+        for idx, product_data in enumerate(products):
+            try:
+                if not isinstance(product_data, dict):
+                    errors.append({"index": idx, "error": "Invalid item format", "data": product_data})
+                    continue
+
+                validation_errors = validate_product_data(product_data, partial=False)
+                if validation_errors:
+                    errors.append({
+                        "index": idx,
+                        "errors": validation_errors,
+                        "data": product_data,
+                    })
+                    continue
+
+                sup_id, _ = _parse_supplier_id(product_data)
+                raw_mrp = product_data.get("mrp")
+
+                product = Product(
+                    name=_clean_str(product_data.get("name")),
+                    batch_no=_clean_str(product_data.get("batchNo")),
+                    expiry_date=_clean_str(product_data.get("expiryDate")),
+                    manufacturer=_clean_str(product_data.get("manufacturer")),
+                    hsn_code=_clean_str(product_data.get("hsnCode")),
+                    gst_rate=_parse_float(product_data.get("gstRate"), 0.0),
+                    category=_clean_str(product_data.get("category")),
+                    composition=_clean_str(product_data.get("composition")),
+                    model=_clean_str(product_data.get("model")),
+                    type=_clean_str(product_data.get("type")),
+                    buy_price=_parse_float(product_data.get("buyPrice"), 0.0),
+                    sell_price=_parse_float(product_data.get("sellPrice"), 0.0),
+                    mrp=float(raw_mrp) if raw_mrp not in (None, "") else None,
+                    quantity=_parse_int(product_data.get("quantity"), 0),
+                    rack_no=_clean_str(product_data.get("rackNo")) or None,
+                    shelf_no=_clean_str(product_data.get("shelfNo")) or None,
+                    is_prescription_required=bool(product_data.get("isPrescriptionRequired", False)),
+                    storage_conditions=_clean_str(product_data.get("storageConditions")) or None,
+                    reorder_level=_parse_int(product_data.get("reorderLevel"), 10),
+                    supplier_id=sup_id,
+                )
+
+                product.calculate_values()
+                db.session.add(product)
+                created_products.append(product)
+
+            except Exception as e:
+                errors.append({
+                    "index": idx,
+                    "error": str(e),
+                    "data": product_data,
+                })
+
+        if created_products:
+            db.session.commit()
+
+        return jsonify({
+            "created": [p.to_dict() for p in created_products],
+            "errors": errors,
+            "total_created": len(created_products),
+            "total_errors": len(errors),
+        }), 201 if created_products else 400
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ PRODUCT STATISTICS ------------------
+@product_bp.route("/products/statistics", methods=["GET"])
+def get_product_statistics():
+    try:
+        from sqlalchemy import func
+
+        stats = db.session.query(
+            func.count(Product.id).label("total_products"),
+            func.sum(Product.quantity).label("total_quantity"),
+            func.avg(Product.sell_price).label("avg_sell_price"),
+            func.avg(Product.buy_price).label("avg_buy_price"),
+            func.sum(Product.amount).label("total_value"),
+        ).first()
+
+        type_counts = db.session.query(
+            Product.type,
+            func.count(Product.id).label("count"),
+        ).group_by(Product.type).all()
+
+        return jsonify({
+            "total_products": int(stats.total_products or 0),
+            "total_quantity": int(stats.total_quantity or 0),
+            "average_sell_price": round(float(stats.avg_sell_price or 0), 2),
+            "average_buy_price": round(float(stats.avg_buy_price or 0), 2),
+            "total_inventory_value": round(float(stats.total_value or 0), 2),
+            "products_by_type": [
+                {"type": t[0] or "Uncategorized", "count": int(t[1] or 0)}
+                for t in type_counts
+            ],
+        }), 200
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400

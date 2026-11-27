@@ -1,0 +1,38 @@
+# run.py
+from app import create_app, db
+from sqlalchemy import text
+
+app = create_app()
+
+def ensure_schema_updates():
+    with app.app_context():
+        try:
+            db.create_all()
+            with db.engine.connect() as conn:
+                for col_sql in [
+                    "ALTER TABLE suppliers ADD COLUMN supplier_code VARCHAR(50) NULL",
+                    "ALTER TABLE suppliers ADD COLUMN gstin VARCHAR(50) NULL",
+                    "ALTER TABLE suppliers ADD COLUMN discount FLOAT DEFAULT 0.0",
+                    "ALTER TABLE supplier_invoices ADD COLUMN series VARCHAR(50) NULL",
+                    "ALTER TABLE supplier_invoices ADD COLUMN other_crdt FLOAT DEFAULT 0.0",
+                    "ALTER TABLE supplier_invoices ADD COLUMN coin_adj FLOAT DEFAULT 0.0",
+                    "ALTER TABLE products ADD COLUMN supplier_id INT NULL",
+                    "ALTER TABLE items ADD COLUMN product_id INT NULL",
+                    "ALTER TABLE items ADD COLUMN sell_price FLOAT DEFAULT 0.0",
+                    "ALTER TABLE items ADD COLUMN batch_no VARCHAR(100) NULL",
+                    "ALTER TABLE items ADD COLUMN expiry_date VARCHAR(50) NULL",
+                    "ALTER TABLE items ADD COLUMN hsn_code VARCHAR(50) NULL"
+                ]:
+                    try:
+                        conn.execute(text(col_sql))
+                        conn.commit()
+                    except Exception:
+                        pass
+            from app.services.inventory_sync import reconcile_pending_supplier_items
+            reconcile_pending_supplier_items()
+        except Exception as e:
+            print(f"Schema update notice: {e}")
+
+if __name__ == '__main__':
+    ensure_schema_updates()
+    app.run(debug=True, port=5000)
