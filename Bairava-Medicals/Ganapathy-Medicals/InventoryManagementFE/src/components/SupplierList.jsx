@@ -126,6 +126,7 @@ const SupplierDuplicatePage = () => {
           name: supplier.name,
           company: supplier.company,
           gstin: supplier.gstin || '',
+          dl_no: supplier.dl_no || supplier.dlNo || '',
           discount: supplier.discount || 0,
           address: supplier.address,
           phone: supplier.phone,
@@ -900,6 +901,7 @@ const SupplierDuplicatePage = () => {
                     <th style={styles.th}>Name</th>
                     <th style={styles.th}>Company</th>
                     <th style={styles.th}>GSTIN</th>
+                    <th style={styles.th}>DL No.</th>
                     <th style={styles.th}>Discount</th>
                     {!isMobile && <th style={styles.th}>Address</th>}
                     <th style={styles.th}>Phone</th>
@@ -921,6 +923,9 @@ const SupplierDuplicatePage = () => {
                       </td>
                       <td style={styles.td}>
                         <span style={{ color: '#cbd5e1', fontSize: '12px' }}>{group.gstin || '—'}</span>
+                      </td>
+                      <td style={styles.td}>
+                        <span style={{ color: '#e2e8f0', fontSize: '12px' }}>{group.dl_no || '—'}</span>
                       </td>
                       <td style={styles.td}>
                         <span style={{ color: '#34d399', fontWeight: '500' }}>

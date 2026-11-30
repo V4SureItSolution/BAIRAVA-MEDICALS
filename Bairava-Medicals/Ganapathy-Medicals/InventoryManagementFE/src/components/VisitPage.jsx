@@ -44,7 +44,8 @@ import {
   MessageCircle,
   Building2,
   Store,
-  Globe
+  Globe,
+  Trash2
 } from 'lucide-react';
 
 // Crown icon component for VIP customers
@@ -80,6 +81,8 @@ const VisitBillPage = () => {
   const [error, setError] = useState('');
   const [selectedBill, setSelectedBill] = useState(null);
   const [showBillModal, setShowBillModal] = useState(false);
+  const [billToDelete, setBillToDelete] = useState(null);
+  const [deletingBill, setDeletingBill] = useState(false);
   const [message, setMessage] = useState({ type: "", text: "" });
   const [copiedBillNo, setCopiedBillNo] = useState(null);
   const [whatsappStatus, setWhatsappStatus] = useState({});
@@ -169,6 +172,51 @@ const VisitBillPage = () => {
 
   const showMessage = (type, text) => {
     setMessage({ type, text });
+  };
+
+  // Delete a bill record from Bill Reports
+  const handleDeleteBill = async () => {
+    if (!billToDelete) return;
+    setDeletingBill(true);
+    try {
+      let deleted = false;
+      const endpoints = [
+        `/billing/bills/${billToDelete.id}`,
+        `/bills/${billToDelete.id}`
+      ];
+      let lastError = null;
+      for (const endpoint of endpoints) {
+        try {
+          const response = await api.delete(endpoint);
+          if (response.data && (response.data.success || response.status === 200)) {
+            deleted = true;
+            break;
+          }
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      if (!deleted) {
+        throw lastError || new Error('Failed to delete bill');
+      }
+
+      const deletedId = billToDelete.id;
+      const deletedNumber = billToDelete.billNumber;
+      setBills(prev => prev.filter(b => b.id !== deletedId));
+      setFilteredBills(prev => prev.filter(b => b.id !== deletedId));
+      if (selectedBill && selectedBill.id === deletedId) {
+        setShowBillModal(false);
+        setSelectedBill(null);
+      }
+      setBillToDelete(null);
+      showMessage("success", `✅ Bill ${deletedNumber} deleted successfully`);
+    } catch (err) {
+      console.error('Error deleting bill:', err);
+      showMessage("error", err.response?.data?.error || "❌ Failed to delete bill record");
+    } finally {
+      setDeletingBill(false);
+    }
   };
 
   // Fetch companies from backend
@@ -2253,6 +2301,21 @@ const VisitBillPage = () => {
                           <MessageCircle size={14} />
                         )}
                       </button>
+                      <button
+                        style={{ ...styles.actionButton, backgroundColor: '#ef4444', color: 'white', marginLeft: '4px' }}
+                        onClick={() => setBillToDelete(bill)}
+                        title="Delete Bill"
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.backgroundColor = '#dc2626';
+                          e.currentTarget.style.transform = 'scale(1.05)';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.backgroundColor = '#ef4444';
+                          e.currentTarget.style.transform = 'scale(1)';
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
                     </td>
                   </tr>
                 );
@@ -2539,6 +2602,24 @@ const VisitBillPage = () => {
                 <MessageCircle size={16} /> WhatsApp
               </button>
               <button
+                style={{ ...styles.actionButton, backgroundColor: '#ef4444', color: 'white', padding: '12px 20px', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '6px', fontSize: '14px', fontWeight: '500' }}
+                onClick={() => {
+                  const target = selectedBill;
+                  setShowBillModal(false);
+                  setBillToDelete(target);
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.backgroundColor = '#dc2626';
+                  e.currentTarget.style.transform = 'scale(1.02)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.backgroundColor = '#ef4444';
+                  e.currentTarget.style.transform = 'scale(1)';
+                }}
+              >
+                <Trash2 size={16} /> Delete
+              </button>
+              <button
                 style={{ ...styles.actionButton, backgroundColor: '#374151', color: 'white', padding: '12px 20px', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', borderRadius: '6px', fontSize: '14px', fontWeight: '500' }}
                 onClick={() => setShowBillModal(false)}
                 onMouseEnter={(e) => {
@@ -2551,6 +2632,96 @@ const VisitBillPage = () => {
                 }}
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Bill Confirmation Modal */}
+      {billToDelete && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10000,
+            padding: '16px'
+          }}
+          onClick={() => !deletingBill && setBillToDelete(null)}
+        >
+          <div
+            style={{
+              backgroundColor: '#1f2937',
+              border: '1px solid #374151',
+              borderRadius: '12px',
+              maxWidth: '430px',
+              width: '100%',
+              padding: '24px',
+              color: '#f9fafb',
+              boxShadow: '0 20px 40px rgba(0,0,0,0.45)'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
+              <div style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '50%',
+                backgroundColor: 'rgba(239, 68, 68, 0.16)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}>
+                <Trash2 size={20} color="#ef4444" />
+              </div>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 600 }}>Delete Bill Record?</h3>
+                <div style={{ fontSize: '13px', color: '#9ca3af', marginTop: '2px' }}>
+                  Bill No: {billToDelete.billNumber}
+                </div>
+              </div>
+            </div>
+            <p style={{ fontSize: '14px', color: '#d1d5db', lineHeight: 1.5, margin: '0 0 20px' }}>
+              Are you sure you want to permanently delete bill <strong>{billToDelete.billNumber}</strong>
+              {billToDelete.patientName || billToDelete.customerName ? ` for ${billToDelete.patientName || billToDelete.customerName}` : ''}{' '}
+              ({formatCurrency(billToDelete.total)})?
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                disabled={deletingBill}
+                onClick={() => setBillToDelete(null)}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '8px',
+                  border: '1px solid #4b5563',
+                  backgroundColor: 'transparent',
+                  color: '#d1d5db',
+                  cursor: 'pointer',
+                  fontWeight: 500
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingBill}
+                onClick={handleDeleteBill}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#ef4444',
+                  color: '#fff',
+                  cursor: 'pointer',
+                  fontWeight: 600
+                }}
+              >
+                {deletingBill ? 'Deleting...' : 'Delete Bill'}
               </button>
             </div>
           </div>

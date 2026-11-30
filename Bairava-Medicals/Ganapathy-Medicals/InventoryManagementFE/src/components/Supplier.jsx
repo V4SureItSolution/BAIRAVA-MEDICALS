@@ -27,8 +27,11 @@ const SupplierPage = () => {
     company: '',
     supplier_code: '',
     gstin: '',
+    dl_no: '',
     discount: ''
   });
+  const [editingSupplierId, setEditingSupplierId] = useState(null);
+  const [supplierFormError, setSupplierFormError] = useState('');
 
   // State for items list - now each supplier has their own items
   const [items, setItems] = useState([]);
@@ -358,11 +361,473 @@ const SupplierPage = () => {
       alert(err.response?.data?.error || 'Failed to delete invoice');
     }
   };
+
+  // Escape HTML special characters for safe print template rendering
+  const escapeHtml = (val) => {
+    if (val === null || val === undefined) return '';
+    return String(val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  };
+
+  // Resolve full supplier profile details linked to an invoice
+  const resolveInvoiceSupplierDetails = (invoice) => {
+    const matchedSupplier =
+      suppliers.find((s) => s.id === invoice?.supplier_id) ||
+      (selectedSupplier && selectedSupplier.id === invoice?.supplier_id ? selectedSupplier : null) ||
+      suppliers.find(
+        (s) =>
+          invoice?.supplier_name &&
+          (s.company?.toLowerCase() === invoice.supplier_name.toLowerCase() ||
+            s.name?.toLowerCase() === invoice.supplier_name.toLowerCase())
+      ) ||
+      {};
+
+    return {
+      supplierName: invoice?.supplier_name || matchedSupplier.company || matchedSupplier.name || 'N/A',
+      contactPerson: matchedSupplier.name || '',
+      supplierCode: invoice?.supplier_code || matchedSupplier.supplier_code || matchedSupplier.supplierCode || '',
+      gstin: invoice?.gstin || matchedSupplier.gstin || '',
+      dlNo: matchedSupplier.dl_no || matchedSupplier.dlNo || '',
+      phone: matchedSupplier.phone || '',
+      email: matchedSupplier.email || '',
+      address: matchedSupplier.address || ''
+    };
+  };
+
+  // Compute safe item line amount and aggregate quantities for an invoice
+  const getInvoiceComputedSummary = (invoice) => {
+    const invItems = Array.isArray(invoice?.items) ? invoice.items : [];
+    let totalQty = 0;
+    let totalFree = 0;
+    let computedSub = 0;
+
+    const rows = invItems.map((item, idx) => {
+      const qty = Number(item.quantity || 0);
+      const freeQty = Number(item.free_quantity || 0);
+      const buyRate = Number(item.purchase_price || 0);
+      const sellRate = Number(item.sales_price || 0);
+      const lineAmount =
+        item.total_amount !== null && item.total_amount !== undefined && Number(item.total_amount) > 0
+          ? Number(item.total_amount)
+          : qty * buyRate;
+
+      totalQty += qty;
+      totalFree += freeQty;
+      computedSub += lineAmount;
+
+      return {
+        index: idx + 1,
+        productName: item.product_name || '—',
+        batchNo: item.batch_no || '—',
+        expiryDate: item.expiry_date || '—',
+        hsnCode: item.hsn_code || '—',
+        qty,
+        freeQty,
+        buyRate,
+        sellRate,
+        lineAmount
+      };
+    });
+
+    const subtotal = Number(invoice?.subtotal ?? computedSub) || 0;
+    const discount = Number(invoice?.discount || 0);
+    const otherCrdt = Number(invoice?.other_crdt || 0);
+    const coinAdj = Number(invoice?.coin_adj || 0);
+    const totalAmount = Number(
+      invoice?.total_amount !== undefined && invoice?.total_amount !== null
+        ? invoice.total_amount
+        : Math.max(0, subtotal - discount + otherCrdt + coinAdj)
+    );
+
+    return {
+      rows,
+      totalQty,
+      totalFree,
+      subtotal,
+      discount,
+      otherCrdt,
+      coinAdj,
+      totalAmount
+    };
+  };
+
+  // Build A4-optimized standalone HTML document for supplier invoice printing
+  const generateSupplierInvoiceHTML = (invoice) => {
+    const info = resolveInvoiceSupplierDetails(invoice);
+    const summary = getInvoiceComputedSummary(invoice);
+    const formattedCreatedAt = invoice?.created_at
+      ? new Date(invoice.created_at).toLocaleString('en-IN')
+      : '—';
+
+    const formatSigned = (val) => {
+      const num = Number(val || 0);
+      return num >= 0 ? `+₹${num.toFixed(2)}` : `-₹${Math.abs(num).toFixed(2)}`;
+    };
+
+    const itemRowsHtml =
+      summary.rows.length > 0
+        ? summary.rows
+            .map(
+              (r) => `
+          <tr>
+            <td class="c">${r.index}</td>
+            <td class="l bold">${escapeHtml(r.productName)}</td>
+            <td class="c mono">${escapeHtml(r.batchNo)}</td>
+            <td class="c">${escapeHtml(r.expiryDate)}</td>
+            <td class="c">${escapeHtml(r.hsnCode)}</td>
+            <td class="r">${r.qty}</td>
+            <td class="r">${r.freeQty}</td>
+            <td class="r">₹${r.buyRate.toFixed(2)}</td>
+            <td class="r">₹${r.sellRate.toFixed(2)}</td>
+            <td class="r bold">₹${r.lineAmount.toFixed(2)}</td>
+          </tr>`
+            )
+            .join('')
+        : `<tr><td colspan="10" class="c" style="padding:18px;color:#64748b;">No line items recorded</td></tr>`;
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Supplier Invoice - ${escapeHtml(invoice?.invoice_no || '')}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 10mm 12mm;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
+      font-size: 11.5px;
+      line-height: 1.45;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .sheet {
+      width: 100%;
+      max-width: 186mm;
+      margin: 0 auto;
+      padding: 4mm 0;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+    .store-name {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      color: #0f172a;
+    }
+    .store-meta {
+      font-size: 10.5px;
+      color: #475569;
+      margin-top: 2px;
+    }
+    .doc-badge {
+      text-align: right;
+    }
+    .doc-badge span {
+      display: inline-block;
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.8px;
+      padding: 4px 10px;
+      border-radius: 4px;
+      text-transform: uppercase;
+    }
+    .doc-no {
+      margin-top: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0369a1;
+    }
+    .info-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .box {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 9px 11px;
+      background: #f8fafc;
+    }
+    .box-title {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #334155;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 4px;
+      margin-bottom: 6px;
+    }
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+      font-size: 11px;
+    }
+    .kv-label {
+      color: #64748b;
+      white-space: nowrap;
+    }
+    .kv-val {
+      color: #0f172a;
+      font-weight: 600;
+      text-align: right;
+      word-break: break-word;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      table-layout: fixed;
+    }
+    thead {
+      display: table-header-group;
+    }
+    tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    th {
+      background: #0f172a;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      padding: 7px 5px;
+      border: 1px solid #0f172a;
+    }
+    td {
+      padding: 6px 5px;
+      border: 1px solid #cbd5e1;
+      font-size: 10.5px;
+      color: #1e293b;
+      vertical-align: top;
+      word-wrap: break-word;
+      font-variant-numeric: tabular-nums;
+    }
+    tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    .l { text-align: left; }
+    .c { text-align: center; }
+    .r { text-align: right; }
+    .bold { font-weight: 700; }
+    .mono { font-family: 'Consolas', 'Courier New', monospace; font-size: 10px; }
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 12px;
+      align-items: start;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .totals-box {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .tot-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 10px;
+      font-size: 11px;
+      border-bottom: 1px solid #e2e8f0;
+      font-variant-numeric: tabular-nums;
+    }
+    .tot-net {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 10px;
+      background: #ecfdf5;
+      border-top: 2px solid #059669;
+      font-size: 14px;
+      font-weight: 800;
+      color: #065f46;
+      font-variant-numeric: tabular-nums;
+    }
+    .footer-sign {
+      margin-top: 24px;
+      padding-top: 8px;
+      border-top: 1px dashed #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: #475569;
+      break-inside: avoid;
+    }
+    .sign-line {
+      text-align: center;
+      min-width: 150px;
+      padding-top: 22px;
+      border-top: 1px solid #64748b;
+      margin-top: 18px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="header">
+      <div>
+        <div class="store-name">BAIRAVA MEDICALS</div>
+        <div class="store-meta">No. 175/1 (32/1), Melpatti Ponnappan Salai, Perambur, Chennai - 600011</div>
+        <div class="store-meta">Phone: 98401 50118 &nbsp;|&nbsp; Purchase Stock &amp; Supplier Invoice Record</div>
+      </div>
+      <div class="doc-badge">
+        <span>Supplier Invoice</span>
+        <div class="doc-no">#${escapeHtml(invoice?.invoice_no || 'N/A')}</div>
+      </div>
+    </div>
+
+    <div class="info-grid">
+      <div class="box">
+        <div class="box-title">Supplier Information</div>
+        <div class="kv"><span class="kv-label">Supplier / Company:</span><span class="kv-val">${escapeHtml(info.supplierName)}</span></div>
+        ${info.contactPerson ? `<div class="kv"><span class="kv-label">Contact Person:</span><span class="kv-val">${escapeHtml(info.contactPerson)}</span></div>` : ''}
+        <div class="kv"><span class="kv-label">Supplier Code:</span><span class="kv-val">${escapeHtml(info.supplierCode || '—')}</span></div>
+        <div class="kv"><span class="kv-label">GSTIN:</span><span class="kv-val">${escapeHtml(info.gstin || '—')}</span></div>
+        <div class="kv"><span class="kv-label">DL No.:</span><span class="kv-val">${escapeHtml(info.dlNo || '—')}</span></div>
+        <div class="kv"><span class="kv-label">Phone:</span><span class="kv-val">${escapeHtml(info.phone || '—')}</span></div>
+        ${info.email ? `<div class="kv"><span class="kv-label">Email:</span><span class="kv-val">${escapeHtml(info.email)}</span></div>` : ''}
+        ${info.address ? `<div class="kv"><span class="kv-label">Address:</span><span class="kv-val">${escapeHtml(info.address)}</span></div>` : ''}
+      </div>
+
+      <div class="box">
+        <div class="box-title">Invoice Details</div>
+        <div class="kv"><span class="kv-label">Invoice Number:</span><span class="kv-val">${escapeHtml(invoice?.invoice_no || '—')}</span></div>
+        <div class="kv"><span class="kv-label">Series:</span><span class="kv-val">${escapeHtml(invoice?.series || '—')}</span></div>
+        <div class="kv"><span class="kv-label">Invoice Date:</span><span class="kv-val">${escapeHtml(invoice?.invoice_date || '—')}</span></div>
+        <div class="kv"><span class="kv-label">Status:</span><span class="kv-val">${escapeHtml(invoice?.status || 'Received')}</span></div>
+        <div class="kv"><span class="kv-label">Items / Total Qty:</span><span class="kv-val">${summary.rows.length} item(s) / ${summary.totalQty} (+${summary.totalFree} free)</span></div>
+        <div class="kv"><span class="kv-label">Recorded On:</span><span class="kv-val">${escapeHtml(formattedCreatedAt)}</span></div>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="c" style="width:4%">#</th>
+          <th class="l" style="width:24%">Medicine Name</th>
+          <th class="c" style="width:11%">Batch No</th>
+          <th class="c" style="width:10%">Expiry</th>
+          <th class="c" style="width:10%">HSN</th>
+          <th class="r" style="width:6%">Qty</th>
+          <th class="r" style="width:6%">Free</th>
+          <th class="r" style="width:9%">Buy (₹)</th>
+          <th class="r" style="width:9%">Sell (₹)</th>
+          <th class="r" style="width:11%">Amount (₹)</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRowsHtml}
+      </tbody>
+    </table>
+
+    <div class="bottom-grid">
+      <div class="box">
+        <div class="box-title">Notes &amp; Remarks</div>
+        <div style="font-size:11px;color:#334155;min-height:42px;">
+          ${invoice?.notes ? escapeHtml(invoice.notes) : 'Stock items verified and synced with Bairava Medicals inventory.'}
+        </div>
+      </div>
+
+      <div class="totals-box">
+        <div class="tot-row"><span>Subtotal</span><span class="bold">₹${summary.subtotal.toFixed(2)}</span></div>
+        <div class="tot-row"><span>Discount</span><span>-₹${summary.discount.toFixed(2)}</span></div>
+        <div class="tot-row"><span>Other Cr/Dt</span><span>${formatSigned(summary.otherCrdt)}</span></div>
+        <div class="tot-row"><span>Coin Adjustment</span><span>${formatSigned(summary.coinAdj)}</span></div>
+        <div class="tot-net"><span>Net Total</span><span>₹${summary.totalAmount.toFixed(2)}</span></div>
+      </div>
+    </div>
+
+    <div class="footer-sign">
+      <div class="sign-line">Receiver / Checked By</div>
+      <div style="align-self:flex-end;color:#64748b;font-size:10px;">Generated from Supplier Management</div>
+      <div class="sign-line">Authorized Signatory</div>
+    </div>
+  </div>
+</body>
+</html>`;
+  };
+
+  // Print supplier invoice cleanly using an isolated hidden A4 iframe (triggers browser Print Preview cleanly)
+  const printSupplierInvoice = (invoice) => {
+    if (!invoice) return;
+    const htmlContent = generateSupplierInvoiceHTML(invoice);
+
+    const existingFrame = document.getElementById('supplier-invoice-print-frame');
+    if (existingFrame && existingFrame.parentNode) {
+      existingFrame.parentNode.removeChild(existingFrame);
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'supplier-invoice-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameDoc = iframe.contentWindow?.document || iframe.contentDocument;
+    if (!frameDoc || !iframe.contentWindow) {
+      alert('Unable to initialize print preview.');
+      return;
+    }
+
+    frameDoc.open();
+    frameDoc.write(htmlContent);
+    frameDoc.close();
+
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, 500);
+    };
+
+    iframe.contentWindow.onafterprint = cleanup;
+    setTimeout(() => {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    }, 150);
+  };
   const handleSupplierChange = (e) => {
     const { name, value } = e.target;
+    const sanitizedValue = name === 'phone' ? value.replace(/\D/g, '').slice(0, 10) : value;
+    if (supplierFormError) setSupplierFormError('');
     setCurrentSupplier(prev => ({
       ...prev,
-      [name]: value
+      [name]: sanitizedValue
     }));
   };
 
@@ -456,39 +921,60 @@ const SupplierPage = () => {
     }
   };
 
-  // Save supplier and move to next step
+  // Save supplier (create or update)
   const saveSupplierAndNext = async (e) => {
     e.preventDefault();
+    setSupplierFormError('');
+
+    const phoneDigits = (currentSupplier.phone || '').trim();
+    if (!/^\d{10}$/.test(phoneDigits)) {
+      setSupplierFormError('Phone number must contain exactly 10 numeric digits (0–9).');
+      return;
+    }
+
     try {
       setLoading(true);
 
       const supplierData = {
-        name: currentSupplier.name || 'Unnamed Supplier',
-        company: currentSupplier.company || 'Unnamed Company',
-        email: currentSupplier.email || null,
-        phone: currentSupplier.phone || null,
-        address: currentSupplier.address || null,
-        supplier_code: currentSupplier.supplier_code || null,
-        gstin: currentSupplier.gstin || null,
+        name: (currentSupplier.name || '').trim() || 'Unnamed Supplier',
+        company: (currentSupplier.company || '').trim() || 'Unnamed Company',
+        email: currentSupplier.email?.trim() || null,
+        phone: phoneDigits,
+        address: currentSupplier.address?.trim() || null,
+        supplier_code: currentSupplier.supplier_code?.trim() || null,
+        gstin: currentSupplier.gstin?.trim() || null,
+        dl_no: currentSupplier.dl_no?.trim() || null,
         discount: parseFloat(currentSupplier.discount) || 0
       };
 
-      console.log('Sending supplier data:', supplierData);
-
-      const response = await api.post('/suppliers', supplierData);
+      const isEditing = editingSupplierId !== null;
+      const response = isEditing
+        ? await api.put(`/suppliers/${editingSupplierId}`, supplierData)
+        : await api.post('/suppliers', supplierData);
       const data = response.data;
-      console.log('Success response:', data);
 
       if (data.success) {
-        const newSupplier = data.supplier;
-        setSuppliers([...suppliers, newSupplier]);
-        setSelectedSupplier(newSupplier);
-        setShowSupplierPopup(false);
-        setCurrentStep(2);
+        const savedSupplier = data.supplier;
+        if (isEditing) {
+          setSuppliers(prev => prev.map(s => (s.id === savedSupplier.id ? savedSupplier : s)));
+          if (selectedSupplier?.id === savedSupplier.id) {
+            setSelectedSupplier(savedSupplier);
+          }
+          setEditingSupplierId(null);
+          setShowSupplierPopup(false);
+          setInvoiceSuccessMsg('Supplier updated successfully!');
+          setTimeout(() => setInvoiceSuccessMsg(''), 3500);
+        } else {
+          setSuppliers(prev => [...prev, savedSupplier]);
+          setSelectedSupplier(savedSupplier);
+          setShowSupplierPopup(false);
+          setCurrentStep(2);
+        }
+        notifyInventorySync(isEditing ? 'supplier_updated' : 'supplier_created');
       }
     } catch (err) {
-      console.error('Error creating supplier:', err);
-      alert('Failed to create supplier. Please try again.');
+      console.error('Error saving supplier:', err);
+      setSupplierFormError(err.response?.data?.error || 'Failed to save supplier. Please check details and try again.');
     } finally {
       setLoading(false);
     }
@@ -750,6 +1236,8 @@ const SupplierPage = () => {
 
   // Start adding new supplier
   const startNewSupplier = () => {
+    setEditingSupplierId(null);
+    setSupplierFormError('');
     setCurrentSupplier({
       name: '',
       email: '',
@@ -758,7 +1246,27 @@ const SupplierPage = () => {
       company: '',
       supplier_code: '',
       gstin: '',
+      dl_no: '',
       discount: ''
+    });
+    setShowSupplierPopup(true);
+  };
+
+  // Start editing an existing supplier
+  const startEditSupplier = (supplier, e) => {
+    if (e) e.stopPropagation();
+    setEditingSupplierId(supplier.id);
+    setSupplierFormError('');
+    setCurrentSupplier({
+      name: supplier.name || '',
+      email: supplier.email || '',
+      phone: (supplier.phone || '').replace(/\D/g, '').slice(0, 10),
+      address: supplier.address || '',
+      company: supplier.company || '',
+      supplier_code: supplier.supplier_code || supplier.supplierCode || '',
+      gstin: supplier.gstin || '',
+      dl_no: supplier.dl_no || supplier.dlNo || '',
+      discount: supplier.discount !== undefined && supplier.discount !== null ? String(supplier.discount) : ''
     });
     setShowSupplierPopup(true);
   };
@@ -767,6 +1275,8 @@ const SupplierPage = () => {
   const finishAndReset = () => {
     setCurrentStep(1);
     setSelectedSupplier(null);
+    setEditingSupplierId(null);
+    setSupplierFormError('');
     setCurrentSupplier({
       name: '',
       email: '',
@@ -775,6 +1285,7 @@ const SupplierPage = () => {
       company: '',
       supplier_code: '',
       gstin: '',
+      dl_no: '',
       discount: ''
     });
   };
@@ -806,6 +1317,8 @@ const SupplierPage = () => {
   // Close popups
   const closePopup = () => {
     setShowSupplierPopup(false);
+    setEditingSupplierId(null);
+    setSupplierFormError('');
     setShowItemPopup(false);
     setEditingItemId(null);
     setShowViewItemsPopup(false);
@@ -839,6 +1352,8 @@ const SupplierPage = () => {
           supplier.supplier_code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
           supplier.supplierCode?.toLowerCase().includes(searchTerm.toLowerCase()) ||
           supplier.gstin?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          supplier.dl_no?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          supplier.dlNo?.toLowerCase().includes(searchTerm.toLowerCase()) ||
           supplier.discount?.toString().includes(searchTerm)
         );
       } else {
@@ -958,6 +1473,20 @@ const SupplierPage = () => {
       justifyContent: "center",
       transition: "all 0.2s",
       color: "#3b82f6",
+      fontSize: isMobile ? "14px" : "16px",
+      marginRight: "5px",
+    },
+    editButton: {
+      background: "none",
+      border: "none",
+      cursor: "pointer",
+      padding: isMobile ? "4px 6px" : "8px",
+      borderRadius: "6px",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      transition: "all 0.2s",
+      color: "#f59e0b",
       fontSize: isMobile ? "14px" : "16px",
       marginRight: "5px",
     },
@@ -1426,6 +1955,7 @@ const SupplierPage = () => {
             <option value="name">Name</option>
             <option value="company">Company</option>
             <option value="gstin">GSTIN</option>
+            <option value="dl_no">DL Number</option>
             <option value="email">Email</option>
             <option value="phone">Phone</option>
             <option value="address">Address</option>
@@ -1465,6 +1995,7 @@ const SupplierPage = () => {
                       <th style={styles.th}>Name</th>
                       <th style={styles.th}>Company</th>
                       <th style={styles.th}>GSTIN</th>
+                      <th style={styles.th}>DL No.</th>
                       <th style={styles.th}>Discount</th>
                       {!isMobile && <th style={styles.th}>Email</th>}
                       {!isMobile && <th style={styles.th}>Phone</th>}
@@ -1505,6 +2036,9 @@ const SupplierPage = () => {
                             <span style={{ color: '#cbd5e1', fontSize: '12px' }}>{supplier.gstin || '—'}</span>
                           </td>
                           <td style={styles.td}>
+                            <span style={{ color: '#e2e8f0', fontSize: '12px' }}>{supplier.dl_no || supplier.dlNo || '—'}</span>
+                          </td>
+                          <td style={styles.td}>
                             <span style={{ color: '#34d399', fontWeight: '500' }}>
                               {supplier.discount ? `${supplier.discount}%` : '0%'}
                             </span>
@@ -1536,6 +2070,13 @@ const SupplierPage = () => {
                                 title="View Items"
                               >
                                 👁️
+                              </button>
+                              <button
+                                style={styles.editButton}
+                                onClick={(e) => startEditSupplier(supplier, e)}
+                                title="Edit Supplier"
+                              >
+                                ✏️
                               </button>
                               <button
                                 style={styles.deleteButton}
@@ -1701,6 +2242,18 @@ const SupplierPage = () => {
                   GSTIN: {selectedSupplier.gstin}
                 </span>
               )}
+              {(selectedSupplier.dl_no || selectedSupplier.dlNo) && (
+                <span style={{ background: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', color: '#e0f2fe', fontWeight: '500' }}>
+                  DL No: {selectedSupplier.dl_no || selectedSupplier.dlNo}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={(e) => startEditSupplier(selectedSupplier, e)}
+                style={{ background: '#334155', color: '#fbbf24', border: '1px solid #475569', padding: '3px 9px', borderRadius: '6px', fontSize: '11px', fontWeight: '600', cursor: 'pointer' }}
+              >
+                ✏️ Edit Supplier
+              </button>
               {selectedSupplier.discount !== undefined && selectedSupplier.discount !== null && (
                 <span style={{ background: '#059669', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', color: '#fff', fontWeight: '500' }}>
                   Disc: {selectedSupplier.discount}%
@@ -1843,9 +2396,16 @@ const SupplierPage = () => {
                               setSelectedInvoice(inv);
                               setShowViewInvoicePopup(true);
                             }}
-                            title="View Invoice Details"
+                            title="View & Print Preview"
                           >
                             👁️
+                          </button>
+                          <button
+                            style={styles.editButton}
+                            onClick={() => printSupplierInvoice(inv)}
+                            title="Print Invoice (A4)"
+                          >
+                            🖨️
                           </button>
                           <button
                             style={styles.deleteButton}
@@ -2072,9 +2632,26 @@ const SupplierPage = () => {
           </button>
 
           <div style={styles.popupHeader}>
-            <h2 style={styles.popupTitle}>Add New Supplier</h2>
-            <div style={styles.popupSubtitle}>Fill in the supplier details below</div>
+            <h2 style={styles.popupTitle}>{editingSupplierId ? 'Edit Supplier' : 'Add New Supplier'}</h2>
+            <div style={styles.popupSubtitle}>
+              {editingSupplierId ? 'Update the supplier and Drug Licence details below' : 'Fill in the supplier details below'}
+            </div>
           </div>
+
+          {supplierFormError && (
+            <div style={{
+              backgroundColor: "rgba(239, 68, 68, 0.15)",
+              border: "1px solid #ef4444",
+              color: "#fca5a5",
+              padding: "10px 14px",
+              borderRadius: "8px",
+              marginBottom: "16px",
+              fontSize: "13px",
+              fontWeight: "500"
+            }}>
+              {supplierFormError}
+            </div>
+          )}
 
           <form onSubmit={saveSupplierAndNext}>
             <div style={styles.formGrid}>
@@ -2131,6 +2708,19 @@ const SupplierPage = () => {
               </div>
 
               <div style={styles.formGroup}>
+                <label style={styles.label}>Drug Licence (DL) Number</label>
+                <input
+                  type="text"
+                  name="dl_no"
+                  value={currentSupplier.dl_no}
+                  onChange={handleSupplierChange}
+                  placeholder="e.g., TN/20B/12345"
+                  style={styles.input}
+                  disabled={loading}
+                />
+              </div>
+
+              <div style={styles.formGroup}>
                 <label style={styles.label}>Discount (%)</label>
                 <input
                   type="number"
@@ -2160,16 +2750,28 @@ const SupplierPage = () => {
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Phone</label>
+                <label style={styles.label}>Phone (10 Digits) *</label>
                 <input
                   type="tel"
+                  inputMode="numeric"
                   name="phone"
                   value={currentSupplier.phone}
                   onChange={handleSupplierChange}
-                  placeholder="e.g., +91 98765 43210"
+                  maxLength={10}
+                  pattern="[0-9]{10}"
+                  title="Enter exactly 10 numeric digits"
+                  placeholder="Enter 10-digit mobile number"
                   style={styles.input}
                   disabled={loading}
+                  required
                 />
+                <div style={{
+                  fontSize: '11px',
+                  marginTop: '4px',
+                  color: /^\d{10}$/.test(currentSupplier.phone || '') ? '#34d399' : '#94a3b8'
+                }}>
+                  {(currentSupplier.phone || '').length}/10 numeric digits
+                </div>
               </div>
 
               <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
@@ -2200,7 +2802,7 @@ const SupplierPage = () => {
                 style={styles.submitButton}
                 disabled={loading}
               >
-                {loading ? 'Saving...' : 'Next → Add Items'}
+                {loading ? 'Saving...' : editingSupplierId ? 'Save Changes' : 'Next → Add Items'}
               </button>
             </div>
           </form>
@@ -2860,153 +3462,309 @@ const SupplierPage = () => {
     );
   };
 
-  // View Supplier Invoice Popup
+  // View Supplier Invoice Popup with A4 Print Preview
   const renderViewInvoicePopup = () => {
     if (!showViewInvoicePopup || !selectedInvoice) return null;
+
+    const info = resolveInvoiceSupplierDetails(selectedInvoice);
+    const summary = getInvoiceComputedSummary(selectedInvoice);
+    const formatSigned = (val) => {
+      const num = Number(val || 0);
+      return num >= 0 ? `+₹${num.toFixed(2)}` : `-₹${Math.abs(num).toFixed(2)}`;
+    };
 
     return (
       <div style={styles.overlay} onClick={() => setShowViewInvoicePopup(false)}>
         <div
           style={{
             ...styles.popup,
-            width: isMobile ? "98%" : "950px",
+            width: isMobile ? "98%" : "920px",
             maxWidth: "98%",
-            maxHeight: "90vh",
+            maxHeight: "92vh",
+            padding: 0,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button
-            style={styles.closeButton}
-            onClick={() => setShowViewInvoicePopup(false)}
-          >
-            ✕
-          </button>
-
-          <div style={styles.popupHeader}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
-              <div>
-                <h2 style={styles.popupTitle}>Supplier Invoice: {selectedInvoice.invoice_no}</h2>
-                <div style={styles.popupSubtitle}>
-                  Supplier: <strong style={{ color: "#fff" }}>{selectedInvoice.supplier_name}</strong>
-                  {selectedInvoice.supplier_code && ` | Code: ${selectedInvoice.supplier_code}`}
-                  {selectedInvoice.gstin && ` | GSTIN: ${selectedInvoice.gstin}`}
-                </div>
-              </div>
-              <div style={{ textAlign: "right" }}>
-                <span style={{ background: "#334155", padding: "4px 8px", borderRadius: "4px", fontSize: "12px", color: "#38bdf8", marginRight: "8px" }}>
-                  Series: {selectedInvoice.series || 'N/A'}
-                </span>
-                <span style={{ color: "#94a3b8", fontSize: "13px" }}>
-                  Date: {selectedInvoice.invoice_date}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Medicines Breakdown Table */}
-          <div style={styles.tableContainer}>
-            <table style={styles.table}>
-              <thead>
-                <tr>
-                  <th style={styles.th}>Medicine Name</th>
-                  <th style={styles.th}>Qty</th>
-                  <th style={styles.th}>Free Qty</th>
-                  <th style={styles.th}>Batch No</th>
-                  <th style={styles.th}>Expiry</th>
-                  <th style={styles.th}>HSN</th>
-                  <th style={styles.th}>Buy Price</th>
-                  <th style={styles.th}>Sell Price</th>
-                  <th style={styles.th}>Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectedInvoice.items?.map((item, idx) => (
-                  <tr key={idx}>
-                    <td style={styles.td}>
-                      <span style={{ fontWeight: "600", color: "#fff" }}>{item.product_name}</span>
-                    </td>
-                    <td style={styles.td}>{item.quantity}</td>
-                    <td style={styles.td}>{item.free_quantity || 0}</td>
-                    <td style={styles.td}>
-                      <span style={{ fontFamily: "monospace", color: "#cbd5e1" }}>{item.batch_no || '—'}</span>
-                    </td>
-                    <td style={styles.td}>{item.expiry_date || '—'}</td>
-                    <td style={styles.td}>{item.hsn_code || '—'}</td>
-                    <td style={styles.td}>₹{(item.purchase_price || 0).toFixed(2)}</td>
-                    <td style={styles.td}>₹{(item.sales_price || 0).toFixed(2)}</td>
-                    <td style={{ ...styles.td, fontWeight: "600", color: "#10b981" }}>
-                      ₹{(item.total_amount || (item.quantity * item.purchase_price) || 0).toFixed(2)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Totals Summary */}
+          {/* Sticky Action Header */}
           <div
             style={{
-              marginTop: "20px",
-              padding: "16px",
-              backgroundColor: "#0f172a",
-              borderRadius: "10px",
-              border: "1px solid #334155",
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
+              padding: isMobile ? "14px 16px" : "16px 24px",
+              borderBottom: "1px solid #334155",
+              backgroundColor: "#0f172a",
+              gap: "12px",
               flexWrap: "wrap",
-              gap: "16px",
             }}
           >
-            <div style={{ color: "#94a3b8", fontSize: "13px" }}>
-              {selectedInvoice.notes && <div><strong>Notes:</strong> {selectedInvoice.notes}</div>}
-              <div>Created: {selectedInvoice.created_at ? new Date(selectedInvoice.created_at).toLocaleString() : 'N/A'}</div>
-            </div>
-
-            <div style={{ display: "flex", gap: "20px", alignItems: "center" }}>
-              <div style={{ textAlign: "right", fontSize: "13px", color: "#94a3b8" }}>
-                <div>Subtotal: <strong style={{ color: "#fff" }}>₹{(selectedInvoice.subtotal || 0).toFixed(2)}</strong></div>
-                <div>Discount: <strong style={{ color: "#f59e0b" }}>-₹{(selectedInvoice.discount || 0).toFixed(2)}</strong></div>
-                <div>Other Cr/Dt: <strong style={{ color: (selectedInvoice.other_crdt || 0) >= 0 ? "#38bdf8" : "#f87171" }}>
-                  {(selectedInvoice.other_crdt || 0) >= 0 ? `+₹${(selectedInvoice.other_crdt || 0).toFixed(2)}` : `-₹${Math.abs(selectedInvoice.other_crdt || 0).toFixed(2)}`}
-                </strong></div>
-                <div>Coin Adj: <strong style={{ color: "#cbd5e1" }}>
-                  {(selectedInvoice.coin_adj || 0) >= 0 ? `+₹${(selectedInvoice.coin_adj || 0).toFixed(2)}` : `-₹${Math.abs(selectedInvoice.coin_adj || 0).toFixed(2)}`}
-                </strong></div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: isMobile ? "16px" : "18px", fontWeight: 700, color: "#fff" }}>
+                Invoice Print Preview — #{selectedInvoice.invoice_no}
+              </h2>
+              <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "2px" }}>
+                A4 Formatted Preview • Verify details before printing
               </div>
-
-              <div
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <button
+                type="button"
+                onClick={() => printSupplierInvoice(selectedInvoice)}
                 style={{
-                  backgroundColor: "#1e293b",
-                  border: "1px solid #10b981",
-                  padding: "10px 16px",
-                  borderRadius: "8px",
-                  textAlign: "center",
+                  ...styles.submitButton,
+                  backgroundColor: "#0284c7",
+                  padding: "9px 18px",
+                  width: "auto",
+                  boxShadow: "0 4px 12px rgba(2, 132, 199, 0.35)",
                 }}
               >
-                <div style={{ fontSize: "11px", color: "#94a3b8", textTransform: "uppercase" }}>Total Amount</div>
-                <div style={{ fontSize: "22px", fontWeight: "700", color: "#10b981" }}>
-                  ₹{(selectedInvoice.total_amount || 0).toFixed(2)}
-                </div>
-              </div>
+                🖨️ Print A4 Invoice
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowViewInvoicePopup(false)}
+                style={{ ...styles.cancelButton, padding: "9px 16px", width: "auto" }}
+              >
+                Close
+              </button>
             </div>
           </div>
 
-          <div style={styles.popupButtonGroup}>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              style={{ ...styles.cancelButton, borderColor: "#38bdf8", color: "#38bdf8" }}
+          {/* Scrollable A4 Paper Preview */}
+          <div
+            style={{
+              flex: 1,
+              overflowY: "auto",
+              padding: isMobile ? "12px" : "24px",
+              backgroundColor: "#0b1120",
+            }}
+          >
+            <div
+              style={{
+                maxWidth: "794px",
+                margin: "0 auto",
+                backgroundColor: "#ffffff",
+                color: "#0f172a",
+                borderRadius: "8px",
+                padding: isMobile ? "16px" : "28px 32px",
+                boxShadow: "0 18px 40px rgba(0, 0, 0, 0.45)",
+                fontFamily: "'Segoe UI', Arial, sans-serif",
+              }}
             >
-              🖨️ Print
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowViewInvoicePopup(false)}
-              style={styles.submitButton}
-            >
-              Close
-            </button>
+              {/* Store & Invoice Header */}
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  borderBottom: "2px solid #0f172a",
+                  paddingBottom: "12px",
+                  marginBottom: "14px",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "20px", fontWeight: 800, color: "#0f172a", letterSpacing: "0.4px" }}>
+                    BAIRAVA MEDICALS
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#475569", marginTop: "3px" }}>
+                    No. 175/1 (32/1), Melpatti Ponnappan Salai, Perambur, Chennai - 600011
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#475569", marginTop: "2px" }}>
+                    Phone: 98401 50118 | Purchase Stock &amp; Supplier Invoice Record
+                  </div>
+                </div>
+                <div style={{ textAlign: isMobile ? "left" : "right" }}>
+                  <span
+                    style={{
+                      display: "inline-block",
+                      backgroundColor: "#0f172a",
+                      color: "#ffffff",
+                      fontSize: "11px",
+                      fontWeight: 700,
+                      letterSpacing: "0.8px",
+                      padding: "4px 10px",
+                      borderRadius: "4px",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    Supplier Invoice
+                  </span>
+                  <div style={{ fontSize: "15px", fontWeight: 700, color: "#0369a1", marginTop: "6px" }}>
+                    #{selectedInvoice.invoice_no}
+                  </div>
+                </div>
+              </div>
+
+              {/* Supplier & Invoice Info Cards */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: isMobile ? "1fr" : "1.25fr 1fr",
+                  gap: "12px",
+                  marginBottom: "14px",
+                }}
+              >
+                <div style={{ border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px 12px", backgroundColor: "#f8fafc" }}>
+                  <div style={{ fontSize: "10px", fontWeight: 700, textTransform: "uppercase", color: "#334155", borderBottom: "1px solid #e2e8f0", paddingBottom: "4px", marginBottom: "6px" }}>
+                    Supplier Information
+                  </div>
+                  <PreviewKV label="Supplier / Company" value={info.supplierName} />
+                  {info.contactPerson && <PreviewKV label="Contact Person" value={info.contactPerson} />}
+                  <PreviewKV label="Supplier Code" value={info.supplierCode || '—'} />
+                  <PreviewKV label="GSTIN" value={info.gstin || '—'} />
+                  <PreviewKV label="DL No." value={info.dlNo || '—'} />
+                  <PreviewKV label="Phone" value={info.phone || '—'} />
+                  {info.email && <PreviewKV label="Email" value={info.email} />}
+                  {info.address && <PreviewKV label="Address" value={info.address} />}
+                </div>
+
+                <div style={{ border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px 12px", backgroundColor: "#f8fafc" }}>
+                  <div style={{ fontSize: "10px", fontWeight: 700, textTransform: "uppercase", color: "#334155", borderBottom: "1px solid #e2e8f0", paddingBottom: "4px", marginBottom: "6px" }}>
+                    Invoice Details
+                  </div>
+                  <PreviewKV label="Invoice Number" value={selectedInvoice.invoice_no || '—'} />
+                  <PreviewKV label="Series" value={selectedInvoice.series || '—'} />
+                  <PreviewKV label="Invoice Date" value={selectedInvoice.invoice_date || '—'} />
+                  <PreviewKV label="Status" value={selectedInvoice.status || 'Received'} />
+                  <PreviewKV
+                    label="Items / Total Qty"
+                    value={`${summary.rows.length} item(s) / ${summary.totalQty} (+${summary.totalFree} free)`}
+                  />
+                  <PreviewKV
+                    label="Recorded On"
+                    value={selectedInvoice.created_at ? new Date(selectedInvoice.created_at).toLocaleString('en-IN') : '—'}
+                  />
+                </div>
+              </div>
+
+              {/* Medicines Table */}
+              <div style={{ overflowX: "auto", marginBottom: "14px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
+                  <thead>
+                    <tr style={{ backgroundColor: "#0f172a", color: "#ffffff" }}>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "center" }}>#</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "left" }}>Medicine Name</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "center" }}>Batch No</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "center" }}>Expiry</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "center" }}>HSN</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Qty</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Free</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Buy (₹)</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Sell (₹)</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} style={{ padding: "16px", textAlign: "center", color: "#64748b", border: "1px solid #cbd5e1" }}>
+                          No medicine items recorded on this invoice.
+                        </td>
+                      </tr>
+                    ) : (
+                      summary.rows.map((r, i) => (
+                        <tr key={r.index} style={{ backgroundColor: i % 2 === 1 ? "#f8fafc" : "#ffffff" }}>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.index}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", fontWeight: 600 }}>{r.productName}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center", fontFamily: "monospace" }}>{r.batchNo}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.expiryDate}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.hsnCode}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>{r.qty}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>{r.freeQty}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>₹{r.buyRate.toFixed(2)}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>₹{r.sellRate.toFixed(2)}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right", fontWeight: 700 }}>
+                            ₹{r.lineAmount.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Notes & Totals */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: isMobile ? "1fr" : "1.2fr 1fr",
+                  gap: "12px",
+                  alignItems: "start",
+                }}
+              >
+                <div style={{ border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px 12px", backgroundColor: "#f8fafc" }}>
+                  <div style={{ fontSize: "10px", fontWeight: 700, textTransform: "uppercase", color: "#334155", borderBottom: "1px solid #e2e8f0", paddingBottom: "4px", marginBottom: "6px" }}>
+                    Notes &amp; Remarks
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#334155", minHeight: "42px" }}>
+                    {selectedInvoice.notes || 'Stock items verified and synced with Bairava Medicals inventory.'}
+                  </div>
+                </div>
+
+                <div style={{ border: "1px solid #cbd5e1", borderRadius: "6px", overflow: "hidden" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>
+                    <span>Subtotal</span>
+                    <strong>₹{summary.subtotal.toFixed(2)}</strong>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>
+                    <span>Discount</span>
+                    <span>-₹{summary.discount.toFixed(2)}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>
+                    <span>Other Cr/Dt</span>
+                    <span>{formatSigned(summary.otherCrdt)}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>
+                    <span>Coin Adjustment</span>
+                    <span>{formatSigned(summary.coinAdj)}</span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      padding: "9px 10px",
+                      backgroundColor: "#ecfdf5",
+                      borderTop: "2px solid #059669",
+                      fontSize: "14px",
+                      fontWeight: 800,
+                      color: "#065f46",
+                    }}
+                  >
+                    <span>Net Total</span>
+                    <span>₹{summary.totalAmount.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Signature Footer */}
+              <div
+                style={{
+                  marginTop: "26px",
+                  paddingTop: "10px",
+                  borderTop: "1px dashed #cbd5e1",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-end",
+                  fontSize: "11px",
+                  color: "#475569",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                }}
+              >
+                <div style={{ minWidth: "150px", textAlign: "center", borderTop: "1px solid #64748b", paddingTop: "6px", marginTop: "22px", fontWeight: 600, color: "#0f172a" }}>
+                  Receiver / Checked By
+                </div>
+                <div style={{ fontSize: "10px", color: "#64748b" }}>Generated from Supplier Management</div>
+                <div style={{ minWidth: "150px", textAlign: "center", borderTop: "1px solid #64748b", paddingTop: "6px", marginTop: "22px", fontWeight: 600, color: "#0f172a" }}>
+                  Authorized Signatory
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -3035,5 +3793,12 @@ const SupplierPage = () => {
     </div>
   );
 };
+
+const PreviewKV = ({ label, value }) => (
+  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', fontSize: '11px' }}>
+    <span style={{ color: '#64748b', whiteSpace: 'nowrap' }}>{label}:</span>
+    <span style={{ color: '#0f172a', fontWeight: 600, textAlign: 'right', wordBreak: 'break-word' }}>{value}</span>
+  </div>
+);
 
 export default SupplierPage;

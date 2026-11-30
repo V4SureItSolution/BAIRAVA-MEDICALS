@@ -10,6 +10,7 @@ from app.services.inventory_sync import (
 from datetime import datetime
 import traceback
 import os
+import re
 from werkzeug.utils import secure_filename
 import uuid
 
@@ -372,6 +373,25 @@ def get_supplier(supplier_id):
         print(traceback.format_exc())
         return jsonify({"error": "Failed to fetch supplier"}), 400
 
+def _validate_supplier_phone(raw_phone):
+    """Validate that a provided supplier phone number has exactly 10 numeric digits."""
+    if raw_phone is None:
+        return None, None
+    cleaned = str(raw_phone).strip()
+    if not cleaned:
+        return None, None
+    if not re.fullmatch(r"\d{10}", cleaned):
+        return None, "Phone number must contain exactly 10 numeric digits"
+    return cleaned, None
+
+
+def _clean_optional_text(value):
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned if cleaned else None
+
+
 # Create new supplier
 @supplier_bp.route("/api/suppliers", methods=["POST", "OPTIONS"])
 def create_supplier():
@@ -409,16 +429,23 @@ def create_supplier():
         if not data.get('company'):
             print("Error: Company is required")
             return jsonify({"error": "Company is required"}), 400
+
+        validated_phone, phone_err = _validate_supplier_phone(data.get('phone'))
+        if phone_err:
+            return jsonify({"error": phone_err}), 400
+
+        dl_raw = data.get('dl_no') if 'dl_no' in data else data.get('dlNo')
         
         # Create new supplier
         new_supplier = Supplier(
             name=data['name'].strip(),
             company=data['company'].strip(),
-            email=data.get('email', '').strip() if data.get('email') else None,
-            phone=data.get('phone', '').strip() if data.get('phone') else None,
-            address=data.get('address', '').strip() if data.get('address') else None,
-            supplier_code=(data.get('supplier_code') or data.get('supplierCode', '')).strip() if (data.get('supplier_code') or data.get('supplierCode')) else None,
-            gstin=data.get('gstin', '').strip() if data.get('gstin') else None,
+            email=_clean_optional_text(data.get('email')),
+            phone=validated_phone,
+            address=_clean_optional_text(data.get('address')),
+            supplier_code=_clean_optional_text(data.get('supplier_code') or data.get('supplierCode')),
+            gstin=_clean_optional_text(data.get('gstin')),
+            dl_no=_clean_optional_text(dl_raw),
             discount=float(data.get('discount', 0.0) or 0.0)
         )
         
@@ -458,6 +485,14 @@ def update_supplier(supplier_id):
         
         data = request.get_json()
         print(f"Update supplier data: {data}")
+        if not data:
+            return jsonify({"error": "No data provided"}), 400
+
+        if 'phone' in data:
+            validated_phone, phone_err = _validate_supplier_phone(data.get('phone'))
+            if phone_err:
+                return jsonify({"error": phone_err}), 400
+            supplier.phone = validated_phone
         
         # Update fields
         if data.get('name'):
@@ -465,16 +500,17 @@ def update_supplier(supplier_id):
         if data.get('company'):
             supplier.company = data['company'].strip()
         if 'email' in data:
-            supplier.email = data['email'].strip() if data['email'] else None
-        if 'phone' in data:
-            supplier.phone = data['phone'].strip() if data['phone'] else None
+            supplier.email = _clean_optional_text(data['email'])
         if 'address' in data:
-            supplier.address = data['address'].strip() if data['address'] else None
+            supplier.address = _clean_optional_text(data['address'])
         if 'supplier_code' in data or 'supplierCode' in data:
-            code_val = data.get('supplier_code') or data.get('supplierCode')
-            supplier.supplier_code = code_val.strip() if code_val else None
+            code_val = data.get('supplier_code') if 'supplier_code' in data else data.get('supplierCode')
+            supplier.supplier_code = _clean_optional_text(code_val)
         if 'gstin' in data:
-            supplier.gstin = data['gstin'].strip() if data['gstin'] else None
+            supplier.gstin = _clean_optional_text(data['gstin'])
+        if 'dl_no' in data or 'dlNo' in data:
+            dl_val = data.get('dl_no') if 'dl_no' in data else data.get('dlNo')
+            supplier.dl_no = _clean_optional_text(dl_val)
         if 'discount' in data:
             try:
                 supplier.discount = float(data['discount'] or 0.0)

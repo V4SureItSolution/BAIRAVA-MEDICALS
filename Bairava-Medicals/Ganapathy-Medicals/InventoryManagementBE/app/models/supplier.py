@@ -16,6 +16,7 @@ class Supplier(db.Model):
     address = db.Column(db.Text)
     supplier_code = db.Column(db.String(50), nullable=True)
     gstin = db.Column(db.String(50), nullable=True)
+    dl_no = db.Column(db.String(100), nullable=True)
     discount = db.Column(db.Float, default=0.0)
     created_by = db.Column(db.Integer, db.ForeignKey('login.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -37,6 +38,8 @@ class Supplier(db.Model):
             'supplier_code': self.supplier_code or '',
             'supplierCode': self.supplier_code or '',
             'gstin': self.gstin or '',
+            'dl_no': self.dl_no or '',
+            'dlNo': self.dl_no or '',
             'discount': float(self.discount or 0.0),
             'created_by': self.created_by,
             'items': [item.to_dict() for item in self.items] if self.items else [],

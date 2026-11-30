@@ -13,6 +13,7 @@ def ensure_schema_updates():
                 for col_sql in [
                     "ALTER TABLE suppliers ADD COLUMN supplier_code VARCHAR(50) NULL",
                     "ALTER TABLE suppliers ADD COLUMN gstin VARCHAR(50) NULL",
+                    "ALTER TABLE suppliers ADD COLUMN dl_no VARCHAR(100) NULL",
                     "ALTER TABLE suppliers ADD COLUMN discount FLOAT DEFAULT 0.0",
                     "ALTER TABLE supplier_invoices ADD COLUMN series VARCHAR(50) NULL",
                     "ALTER TABLE supplier_invoices ADD COLUMN other_crdt FLOAT DEFAULT 0.0",

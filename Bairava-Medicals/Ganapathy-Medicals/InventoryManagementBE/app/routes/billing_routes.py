@@ -947,29 +947,28 @@ def update_bill_payment(bill_id):
         return jsonify({"error": str(e)}), 400
 
 
+def _delete_bill_and_restore_stock(bill):
+    """Restore uncompleted item stock, remove child payments, and delete the bill."""
+    for item in bill.items:
+        if item.item_status != 'completed':
+            product = db.session.get(Product, item.product_id)
+            if product:
+                product.quantity += item.quantity
+
+    for payment in bill.payments:
+        db.session.delete(payment)
+
+    db.session.delete(bill)
+    db.session.commit()
+
+
 # ------------------ CANCEL/REFUND BILL ------------------
 @billing_bp.route("/billing/bills/<int:bill_id>/cancel", methods=["POST"])
 def cancel_bill(bill_id):
     """Cancel a bill and restore stock"""
     try:
         bill = Bill.query.get_or_404(bill_id)
-        
-        # Restore product quantities for items that are not completed
-        for item in bill.items:
-            if item.item_status != 'completed':
-                product = Product.query.get(item.product_id)
-                if product:
-                    product.quantity += item.quantity
-        
-        # Delete payments first (no cascade on Payment relationship)
-        for payment in bill.payments:
-            db.session.delete(payment)
-        
-        # Delete bill items and bill
-        db.session.delete(bill)
-        
-        db.session.commit()
-        
+        _delete_bill_and_restore_stock(bill)
         return jsonify({
             'success': True,
             'message': 'Bill cancelled successfully'
@@ -979,6 +978,26 @@ def cancel_bill(bill_id):
         db.session.rollback()
         print(f"Cancel bill error: {str(e)}")
         return jsonify({"error": str(e)}), 400
+
+
+# ------------------ DELETE BILL ------------------
+@billing_bp.route("/billing/bills/<int:bill_id>", methods=["DELETE"])
+def delete_bill(bill_id):
+    """Delete a bill record and clean up associated items/payments."""
+    try:
+        bill = db.session.get(Bill, bill_id)
+        if not bill:
+            return jsonify({"success": False, "error": "Bill not found"}), 404
+
+        _delete_bill_and_restore_stock(bill)
+        return jsonify({
+            'success': True,
+            'message': 'Bill deleted successfully'
+        }), 200
+    except Exception as e:
+        db.session.rollback()
+        print(f"Delete bill error: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 400
 
 
 # ------------------ GET BILLING STATISTICS ------------------
