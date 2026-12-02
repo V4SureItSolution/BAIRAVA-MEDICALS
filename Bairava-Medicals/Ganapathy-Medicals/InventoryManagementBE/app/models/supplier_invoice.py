@@ -20,6 +20,7 @@ class SupplierInvoice(db.Model):
     
     subtotal = db.Column(db.Float, default=0.0)
     discount = db.Column(db.Float, default=0.0)
+    discount_percent = db.Column(db.Float, default=0.0)
     other_crdt = db.Column(db.Float, default=0.0)
     coin_adj = db.Column(db.Float, default=0.0)
     total_amount = db.Column(db.Float, nullable=False, default=0.0)
@@ -50,6 +51,8 @@ class SupplierInvoice(db.Model):
             'invoiceDate': self.invoice_date.isoformat() if self.invoice_date else None,
             'subtotal': float(self.subtotal or 0.0),
             'discount': float(self.discount or 0.0),
+            'discount_percent': float(self.discount_percent or 0.0),
+            'discountPercent': float(self.discount_percent or 0.0),
             'other_crdt': float(self.other_crdt or 0.0),
             'otherCrDt': float(self.other_crdt or 0.0),
             'coin_adj': float(self.coin_adj or 0.0),
@@ -75,12 +78,18 @@ class SupplierInvoiceItem(db.Model):
     product_id = db.Column(db.Integer, db.ForeignKey('products.id', ondelete='SET NULL'), nullable=True)
     
     product_name = db.Column(db.String(150), nullable=False)
+    product_type = db.Column(db.String(100), nullable=True)
+    pack_size = db.Column(db.Integer, default=1)
     quantity = db.Column(db.Integer, nullable=False, default=1)
     free_quantity = db.Column(db.Integer, default=0)
     batch_no = db.Column(db.String(100), nullable=True)
     expiry_date = db.Column(db.String(50), nullable=True)
     hsn_code = db.Column(db.String(50), nullable=True)
     purchase_price = db.Column(db.Float, nullable=False, default=0.0)
+    pack_mrp = db.Column(db.Float, default=0.0)
+    gst_rate = db.Column(db.Float, default=0.0)
+    gst_amount = db.Column(db.Float, default=0.0)
+    buy_price_with_gst = db.Column(db.Float, default=0.0)
     sales_price = db.Column(db.Float, nullable=False, default=0.0)
     total_amount = db.Column(db.Float, default=0.0)
     
@@ -89,6 +98,18 @@ class SupplierInvoiceItem(db.Model):
     product = db.relationship('Product')
     
     def to_dict(self):
+        pack = max(1, int(self.pack_size or 1))
+        qty = int(self.quantity or 0)
+        free_qty = int(self.free_quantity or 0)
+        gst_rate = float(self.gst_rate or 0.0)
+        base_buy = float(self.purchase_price or 0.0)
+        buy_with_gst = float(self.buy_price_with_gst or 0.0)
+        if buy_with_gst <= 0 and base_buy > 0:
+            buy_with_gst = round(base_buy * (1.0 + gst_rate / 100.0), 2)
+        gst_amt = float(self.gst_amount or 0.0)
+        if gst_amt <= 0 and base_buy > 0 and gst_rate > 0:
+            gst_amt = round(qty * (buy_with_gst - base_buy), 2)
+
         return {
             'id': self.id,
             'invoice_id': self.invoice_id,
@@ -97,18 +118,32 @@ class SupplierInvoiceItem(db.Model):
             'productId': self.product_id,
             'product_name': self.product_name,
             'productName': self.product_name,
-            'quantity': self.quantity,
-            'qty': self.quantity,
-            'free_quantity': self.free_quantity,
-            'freeQty': self.free_quantity,
+            'product_type': self.product_type or '',
+            'productType': self.product_type or '',
+            'pack_size': pack,
+            'packSize': pack,
+            'quantity': qty,
+            'qty': qty,
+            'free_quantity': free_qty,
+            'freeQty': free_qty,
+            'total_units': (qty + free_qty) * pack,
+            'totalUnits': (qty + free_qty) * pack,
             'batch_no': self.batch_no or '',
             'batchNo': self.batch_no or '',
             'expiry_date': self.expiry_date or '',
             'expiryDate': self.expiry_date or '',
             'hsn_code': self.hsn_code or '',
             'hsnCode': self.hsn_code or '',
-            'purchase_price': float(self.purchase_price or 0.0),
-            'purchasePrice': float(self.purchase_price or 0.0),
+            'purchase_price': base_buy,
+            'purchasePrice': base_buy,
+            'pack_mrp': float(self.pack_mrp or 0.0),
+            'packMrp': float(self.pack_mrp or 0.0),
+            'gst_rate': gst_rate,
+            'gstRate': gst_rate,
+            'gst_amount': gst_amt,
+            'gstAmount': gst_amt,
+            'buy_price_with_gst': buy_with_gst,
+            'buyPriceWithGst': buy_with_gst,
             'sales_price': float(self.sales_price or 0.0),
             'salesPrice': float(self.sales_price or 0.0),
             'total_amount': float(self.total_amount or 0.0),

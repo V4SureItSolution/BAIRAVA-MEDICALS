@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 // Configure axios instance with full backend URL
 const api = axios.create({
@@ -221,211 +223,73 @@ const ItemsListPage = () => {
   // Export to PDF function
   const exportToPDF = () => {
     setExportLoading(true);
+    try {
+      const sortedItems = getSortedItems();
+      const doc = new jsPDF({ orientation: 'landscape' });
 
-    const filteredItems = getSortedItems();
+      doc.setFontSize(18);
+      doc.setTextColor(37, 99, 235);
+      doc.text('Items Inventory Report', 14, 20);
 
-    const printWindow = window.open('', '_blank');
+      doc.setFontSize(10);
+      doc.setTextColor(100, 100, 100);
+      doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 28);
 
-    let htmlContent = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Items Inventory Report</title>
-        <style>
-          body { 
-            font-family: Arial, sans-serif; 
-            margin: 30px; 
-            background-color: #0f172a;
-            color: #e2e8f0;
-          }
-          .header { 
-            text-align: center; 
-            margin-bottom: 30px; 
-            padding-bottom: 20px;
-            border-bottom: 3px solid #2563eb;
-          }
-          h1 { 
-            color: #ffffff; 
-            margin: 0 0 10px 0;
-            font-size: 28px;
-          }
-          .date { 
-            color: #94a3b8; 
-            font-size: 14px;
-            margin-bottom: 10px;
-          }
-          .filters-applied {
-            background-color: #1e293b;
-            padding: 15px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            border-left: 4px solid #2563eb;
-          }
-          .filters-applied h3 {
-            margin: 0 0 10px 0;
-            color: #ffffff;
-            font-size: 16px;
-          }
-          .filter-tag {
-            background-color: #334155;
-            color: #94a3b8;
-            padding: 4px 10px;
-            border-radius: 20px;
-            font-size: 12px;
-            display: inline-block;
-            margin: 0 5px 5px 0;
-          }
-          table { 
-            width: 100%; 
-            border-collapse: collapse; 
-            margin-top: 20px;
-            font-size: 12px;
-          }
-          th { 
-            background-color: #2563eb; 
-            color: white; 
-            padding: 12px; 
-            text-align: left; 
-            font-weight: 600;
-          }
-          td { 
-            padding: 10px; 
-            border-bottom: 1px solid #334155; 
-            color: #e2e8f0;
-          }
-          tr:nth-child(even) { 
-            background-color: #1e293b; 
-          }
-          .footer {
-            margin-top: 30px;
-            text-align: right;
-            font-size: 11px;
-            color: #94a3b8;
-            border-top: 1px solid #334155;
-            padding-top: 10px;
-          }
-          .summary {
-            display: flex;
-            justify-content: space-between;
-            background-color: #1e293b;
-            padding: 15px;
-            border-radius: 8px;
-            margin-bottom: 20px;
-          }
-          .summary-item {
-            text-align: center;
-          }
-          .summary-label {
-            font-size: 12px;
-            color: #94a3b8;
-          }
-          .summary-value {
-            font-size: 20px;
-            font-weight: 600;
-            color: #2563eb;
-          }
-          @media print {
-            body { margin: 0; }
-            .no-print { display: none; }
-          }
-        </style>
-      </head>
-      <body>
-        <div class="header">
-          <h1>📦 Items Inventory Report</h1>
-          <div class="date">Generated: ${new Date().toLocaleString()}</div>
-        </div>
-        
-        <div class="summary">
-          <div class="summary-item">
-            <div class="summary-label">Total Items</div>
-            <div class="summary-value">${filteredItems.length}</div>
-          </div>
-          <div class="summary-item">
-            <div class="summary-label">Total Value</div>
-            <div class="summary-value">₹${filteredItems.reduce((sum, item) => sum + (item.buy_price || 0), 0).toFixed(2)}</div>
-          </div>
-        </div>
-        
-        <div class="filters-applied">
-          <h3>📊 Applied Filters:</h3>
-    `;
+      const appliedFilters = [];
+      if (selectedSupplier !== 'all') {
+        const supplier = suppliers.find(s => s.id === parseInt(selectedSupplier, 10));
+        appliedFilters.push(`Supplier: ${supplier?.company || 'Selected'}`);
+      }
+      if (dateFilterType === 'month' && selectedMonth && selectedYear) {
+        const monthName = months.find(m => m.value === selectedMonth)?.label || selectedMonth;
+        appliedFilters.push(`Month: ${monthName} ${selectedYear}`);
+      } else if (dateFilterType === 'date' && selectedDate) {
+        appliedFilters.push(`Date: ${new Date(selectedDate).toLocaleDateString()}`);
+      } else if (dateFilterType === 'range' && dateRangeStart && dateRangeEnd) {
+        appliedFilters.push(`Range: ${new Date(dateRangeStart).toLocaleDateString()} - ${new Date(dateRangeEnd).toLocaleDateString()}`);
+      }
+      if (searchTerm) {
+        appliedFilters.push(`Search: "${searchTerm}"`);
+      }
 
-    if (selectedSupplier !== 'all') {
-      const supplier = suppliers.find(s => s.id === parseInt(selectedSupplier));
-      htmlContent += `<span class="filter-tag">Supplier: ${supplier?.company || 'Selected'}</span>`;
-    }
-    if (dateFilterType === 'month' && selectedMonth && selectedYear) {
-      const monthName = months.find(m => m.value === selectedMonth)?.label;
-      htmlContent += `<span class="filter-tag">Month: ${monthName} ${selectedYear}</span>`;
-    }
-    if (dateFilterType === 'date' && selectedDate) {
-      htmlContent += `<span class="filter-tag">Date: ${new Date(selectedDate).toLocaleDateString()}</span>`;
-    }
-    if (dateFilterType === 'range' && dateRangeStart && dateRangeEnd) {
-      htmlContent += `<span class="filter-tag">From: ${new Date(dateRangeStart).toLocaleDateString()} To: ${new Date(dateRangeEnd).toLocaleDateString()}</span>`;
-    }
-    if (searchTerm) {
-      htmlContent += `<span class="filter-tag">Search: "${searchTerm}"</span>`;
-    }
-    if (dateFilterType === 'all' && selectedSupplier === 'all' && !searchTerm) {
-      htmlContent += `<span class="filter-tag">All Items</span>`;
-    }
+      let cursorY = 35;
+      if (appliedFilters.length > 0) {
+        doc.text(`Filters: ${appliedFilters.join(' | ')}`, 14, cursorY);
+        cursorY += 7;
+      }
 
-    htmlContent += `
-        </div>
-        
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Name</th>
-              <th>Strength</th>
-              <th>Type</th>
-              <th>Buy Price (₹)</th>
-              <th>Added Date</th>
-            </tr>
-          </thead>
-          <tbody>
-    `;
+      const totalValue = sortedItems.reduce((sum, item) => sum + (parseFloat(item.buy_price) || 0), 0);
+      doc.setFontSize(11);
+      doc.setTextColor(0, 0, 0);
+      doc.text(`Total Items: ${sortedItems.length}   |   Total Value: Rs. ${totalValue.toFixed(2)}`, 14, cursorY);
 
-    filteredItems.forEach(item => {
-      htmlContent += `
-        <tr>
-          <td>${item.id || '—'}</td>
-          <td><strong>${item.name || ''}</strong></td>
-          <td>${item.model || ''}</td>
-          <td>${item.type || '—'}</td>
-          <td>₹${item.buy_price?.toFixed(2) || '0.00'}</td>
-          <td>${formatDate(item.created_at)}</td>
-        </tr>
-      `;
-    });
+      const tableColumn = ['ID', 'Name', 'Strength', 'Type', 'Pack MRP (Rs.)', 'Added Date'];
+      const tableRows = sortedItems.map(item => [
+        item.id || '-',
+        item.name || '',
+        item.model || '-',
+        item.type || '-',
+        (parseFloat(item.buy_price) || 0).toFixed(2),
+        formatDate(item.created_at)
+      ]);
 
-    htmlContent += `
-          </tbody>
-        </table>
-        
-        <div class="footer">
-          Report generated on ${new Date().toLocaleString()} | Items Inventory System
-        </div>
-        
-        <div class="no-print" style="text-align: center; margin-top: 20px;">
-          <button onclick="window.print()" style="padding: 10px 20px; background-color: #2563eb; color: white; border: none; border-radius: 5px; cursor: pointer;">
-            🖨️ Print / Save as PDF
-          </button>
-        </div>
-      </body>
-      </html>
-    `;
+      autoTable(doc, {
+        head: [tableColumn],
+        body: tableRows,
+        startY: cursorY + 6,
+        styles: { fontSize: 9, cellPadding: 3 },
+        headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255] },
+        alternateRowStyles: { fillColor: [240, 240, 240] },
+      });
 
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-
-    setTimeout(() => {
+      const date = new Date().toISOString().split('T')[0];
+      doc.save(`Supplied_Items_Report_${date}.pdf`);
+    } catch (err) {
+      console.error('PDF export error:', err);
+      setError('Failed to export PDF report');
+    } finally {
       setExportLoading(false);
-    }, 1000);
+    }
   };
 
   // Clear all filters

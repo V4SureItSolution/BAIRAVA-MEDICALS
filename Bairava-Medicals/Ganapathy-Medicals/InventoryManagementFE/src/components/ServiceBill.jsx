@@ -77,7 +77,7 @@ const ServiceBill = () => {
   
   const shopDetails = {
     name: 'BAIRAVA MEDICALS',
-    phone: '+91 98401 50118',
+    phone: '+91 63745 99607',
     address: 'no 175/1(32/1) ,melpatti ponnappan salai , Perambur',
     city: 'Chennai 600011',
     gst: ''

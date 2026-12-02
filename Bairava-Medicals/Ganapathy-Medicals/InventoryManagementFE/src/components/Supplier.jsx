@@ -1,6 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { notifyInventorySync, subscribeInventorySync } from '../utils/inventorySync';
+import {
+  MEDICINE_FORMS,
+  NON_PACKABLE_FORMS,
+  GST_RATES,
+  DEFAULT_GST_RATE,
+  STORE_PHONE,
+  isPackableForm,
+  resolvePackSize,
+  calcBuyWithGst,
+  calcUnitPrice,
+  formatExpiryMonthYear,
+  sanitizeExpiryMonthYearInput,
+} from '../utils/medicinePackaging';
 
 // Configure axios instance with full backend URL
 const api = axios.create({
@@ -42,11 +55,17 @@ const SupplierPage = () => {
     type: '',
     model: '',
     watts: '',
+    packSize: 1,
+    gstRate: DEFAULT_GST_RATE,
     buyPrice: '',
+    packMrp: '',
     sellPrice: '',
     batchNo: '',
     expiryDate: '',
     hsnCode: '',
+    manufacturer: '',
+    composition: '',
+    isPrescriptionRequired: false,
     quantity: 0,
     attachment: ''
   });
@@ -82,20 +101,25 @@ const SupplierPage = () => {
     series: '',
     invoice_no: '',
     invoice_date: new Date().toISOString().split('T')[0],
-    discount: 0,
+    discount_percent: 0,
     other_crdt: 0,
     coin_adj: 0,
     notes: '',
     items: [
       {
         product_name: '',
-        quantity: 1,
+        product_type: '',
+        pack_count: 1,
+        quantity: 10,
         free_quantity: 0,
         batch_no: '',
         expiry_date: '',
         hsn_code: '',
-        purchase_price: 0,
-        sales_price: 0
+        purchase_price: '',
+        gst_rate: DEFAULT_GST_RATE,
+        pack_mrp: '',
+        sales_price: '',
+        sell_price_manual: false
       }
     ]
   };
@@ -211,34 +235,136 @@ const SupplierPage = () => {
     }
   };
 
+  const isInvoiceRowPackable = (productType) => {
+    const norm = (productType || '').trim().toLowerCase();
+    return !NON_PACKABLE_FORMS.has(norm);
+  };
+
+  const getInvoiceRowMetrics = (item) => {
+    const packable = isInvoiceRowPackable(item.product_type);
+    const packCount = Math.max(0, parseFloat(item.pack_count) || 0);
+    const qtyVal = Math.max(0, parseFloat(item.quantity) || 0);
+    const freeQty = Math.max(0, parseFloat(item.free_quantity) || 0);
+    const buyPriceBase = Math.max(0, parseFloat(item.purchase_price) || 0);
+    const buyWithGst = calcBuyWithGst(buyPriceBase, item.gst_rate);
+    const billMultiplier = packable ? packCount : qtyVal;
+    const rowTotal = billMultiplier * buyWithGst;
+    const unitsPerPack = packable ? Math.max(1, parseInt(qtyVal, 10) || 1) : 1;
+    const packMrp = Math.max(0, parseFloat(item.pack_mrp) || 0);
+    const autoUnitSell = packable
+      ? (qtyVal > 0 && packMrp > 0 ? calcUnitPrice(packMrp, qtyVal) : 0)
+      : packMrp;
+    const totalPcs = packable ? (packCount + freeQty) * qtyVal : (qtyVal + freeQty);
+
+    return {
+      packable,
+      packCount,
+      qtyVal,
+      freeQty,
+      buyPriceBase,
+      packMrp,
+      buyWithGst,
+      billMultiplier,
+      rowTotal,
+      unitsPerPack,
+      autoUnitSell,
+      totalPcs,
+    };
+  };
+
   // Handle invoice item changes (with medicine autocomplete)
   const handleInvoiceItemChange = (index, field, value) => {
     const updatedItems = [...currentInvoice.items];
-    updatedItems[index][field] = value;
+    const row = { ...updatedItems[index], [field]: value };
+
+    if (field === 'product_type') {
+      if (isInvoiceRowPackable(value)) {
+        if (row.pack_count === '' || row.pack_count === undefined) {
+          row.pack_count = 1;
+        }
+        const curQty = parseInt(row.quantity, 10);
+        if (!curQty || curQty <= 1) {
+          row.quantity = 10;
+        }
+      } else {
+        row.pack_count = 1;
+        if (parseInt(row.quantity, 10) === 10 && !row.purchase_price && !row.pack_mrp) {
+          row.quantity = 1;
+        }
+      }
+    } else if (field === 'sales_price') {
+      row.sell_price_manual = value !== '' && value !== null;
+    }
+
+    if (['product_type', 'quantity', 'pack_mrp'].includes(field) && !row.sell_price_manual) {
+      const packable = isInvoiceRowPackable(row.product_type);
+      const divisor = packable ? (parseFloat(row.quantity) || 0) : 1;
+      const mrpVal = parseFloat(row.pack_mrp) || 0;
+      row.sales_price = mrpVal > 0 && divisor > 0
+        ? calcUnitPrice(mrpVal, divisor)
+        : '';
+    }
 
     if (field === 'product_name') {
       const matched = existingProducts.find(
         p => p.name && p.name.toLowerCase() === value.toLowerCase().trim()
       );
       if (matched) {
-        if (!updatedItems[index].purchase_price || updatedItems[index].purchase_price === 0) {
-          updatedItems[index].purchase_price = matched.buyPrice || 0;
+        const matchedType = matched.type || '';
+        const matchedPack = resolvePackSize(matchedType, matched.packSize || 1);
+        const matchedGst = parseFloat(matched.gstRate) || 0;
+        const matchedPackBuyIncl =
+          matched.packBuyPrice !== undefined && matched.packBuyPrice !== null
+            ? parseFloat(matched.packBuyPrice) || 0
+            : (parseFloat(matched.buyPrice) || 0) * matchedPack;
+        const matchedBuyBase = matchedPackBuyIncl > 0
+          ? Number((matchedPackBuyIncl / (1 + matchedGst / 100)).toFixed(2))
+          : 0;
+        const matchedPackMrp =
+          matched.packMrp !== undefined && matched.packMrp !== null
+            ? parseFloat(matched.packMrp) || 0
+            : (parseFloat(matched.mrp || matched.sellPrice) || 0) * matchedPack;
+        const matchedUnitSell =
+          parseFloat(matched.sellPrice) > 0
+            ? parseFloat(matched.sellPrice)
+            : calcUnitPrice(matchedPackMrp, matchedPack);
+
+        if (!row.product_type && matchedType) {
+          row.product_type = matchedType;
         }
-        if (!updatedItems[index].sales_price || updatedItems[index].sales_price === 0) {
-          updatedItems[index].sales_price = matched.sellPrice || matched.mrp || 0;
+        if (isInvoiceRowPackable(row.product_type || matchedType)) {
+          row.pack_count = row.pack_count || 1;
+          row.quantity = matchedPack;
+        } else {
+          row.pack_count = 1;
+          row.quantity = row.quantity || 1;
         }
-        if (!updatedItems[index].batch_no && matched.batchNo) {
-          updatedItems[index].batch_no = matched.batchNo;
+        if ((!row.gst_rate || row.gst_rate === 0) && matchedGst > 0) {
+          row.gst_rate = matchedGst;
         }
-        if (!updatedItems[index].expiry_date && matched.expiryDate) {
-          updatedItems[index].expiry_date = matched.expiryDate;
+        if (!row.purchase_price || row.purchase_price === 0) {
+          row.purchase_price = matchedBuyBase;
         }
-        if (!updatedItems[index].hsn_code && matched.hsnCode) {
-          updatedItems[index].hsn_code = matched.hsnCode;
+        if (!row.pack_mrp || row.pack_mrp === 0) {
+          row.pack_mrp = matchedPackMrp;
+        }
+        if (!row.sales_price || row.sales_price === 0) {
+          row.sales_price = matchedUnitSell;
+          row.sell_price_manual = false;
+        }
+        if (!row.batch_no && matched.batchNo) {
+          row.batch_no = matched.batchNo;
+        }
+        if (!row.expiry_date && matched.expiryDate) {
+          row.expiry_date = matched.expiryDate;
+        }
+        if (!row.hsn_code && matched.hsnCode) {
+          row.hsn_code = matched.hsnCode;
         }
       }
     }
 
+    updatedItems[index] = row;
     setCurrentInvoice(prev => ({ ...prev, items: updatedItems }));
   };
 
@@ -250,13 +376,18 @@ const SupplierPage = () => {
         ...prev.items,
         {
           product_name: '',
-          quantity: 1,
+          product_type: '',
+          pack_count: 1,
+          quantity: 10,
           free_quantity: 0,
           batch_no: '',
           expiry_date: '',
           hsn_code: '',
-          purchase_price: 0,
-          sales_price: 0
+          purchase_price: '',
+          gst_rate: DEFAULT_GST_RATE,
+          pack_mrp: '',
+          sales_price: '',
+          sell_price_manual: false
         }
       ]
     }));
@@ -274,29 +405,43 @@ const SupplierPage = () => {
     }));
   };
 
-  // Calculate invoice subtotal
-  const calculateInvoiceSubtotal = () => {
+  // Calculate invoice total GST included across rows
+  const calculateInvoiceTotalGst = () => {
     return currentInvoice.items.reduce((sum, item) => {
-      const qty = parseFloat(item.quantity) || 0;
-      const price = parseFloat(item.purchase_price) || 0;
-      return sum + (qty * price);
+      const m = getInvoiceRowMetrics(item);
+      return sum + m.billMultiplier * Math.max(0, m.buyWithGst - m.buyPriceBase);
     }, 0);
   };
 
-  // Calculate invoice total with Discount, Other Cr/Dt, and Coin Adj.
+  // Calculate invoice subtotal (with GST added to Buy Price)
+  const calculateInvoiceSubtotal = () => {
+    return currentInvoice.items.reduce((sum, item) => {
+      return sum + getInvoiceRowMetrics(item).rowTotal;
+    }, 0);
+  };
+
+  // Calculate rupee discount from percentage
+  const calculateInvoiceDiscountAmount = () => {
+    const sub = calculateInvoiceSubtotal();
+    const pct = Math.max(0, Math.min(100, parseFloat(currentInvoice.discount_percent) || 0));
+    return (sub * pct) / 100;
+  };
+
+  // Calculate invoice total with Percentage Discount, Other Cr/Dt, and Coin Adj.
   const calculateInvoiceTotal = () => {
     const sub = calculateInvoiceSubtotal();
-    const disc = parseFloat(currentInvoice.discount) || 0;
+    const discAmt = calculateInvoiceDiscountAmount();
     const crdt = parseFloat(currentInvoice.other_crdt) || 0;
     const coin = parseFloat(currentInvoice.coin_adj) || 0;
-    return Math.max(0, sub - disc + crdt + coin);
+    return Math.max(0, sub - discAmt + crdt + coin);
   };
 
   // Open Add Invoice modal for selected supplier
   const openInvoicePopup = () => {
     setCurrentInvoice({
       ...initialInvoiceState,
-      discount: selectedSupplier?.discount || 0
+      items: initialInvoiceState.items.map(item => ({ ...item })),
+      discount_percent: selectedSupplier?.discount || 0
     });
     setShowInvoicePopup(true);
   };
@@ -315,6 +460,7 @@ const SupplierPage = () => {
 
     try {
       setSavingInvoice(true);
+      const discPct = Math.max(0, Math.min(100, parseFloat(currentInvoice.discount_percent) || 0));
       const payload = {
         supplier_id: selectedSupplier?.id,
         supplier_name: selectedSupplier?.company || selectedSupplier?.name,
@@ -323,11 +469,29 @@ const SupplierPage = () => {
         series: currentInvoice.series,
         invoice_no: currentInvoice.invoice_no,
         invoice_date: currentInvoice.invoice_date,
-        discount: parseFloat(currentInvoice.discount) || 0,
+        discount_percent: discPct,
+        discount_type: 'percentage',
         other_crdt: parseFloat(currentInvoice.other_crdt) || 0,
         coin_adj: parseFloat(currentInvoice.coin_adj) || 0,
         notes: currentInvoice.notes,
-        items: currentInvoice.items
+        items: currentInvoice.items.map(item => {
+          const m = getInvoiceRowMetrics(item);
+          const customSell = parseFloat(item.sales_price);
+          return {
+            product_name: item.product_name,
+            product_type: item.product_type,
+            quantity: m.packable ? m.packCount : m.qtyVal,
+            pack_size: m.unitsPerPack,
+            free_quantity: m.freeQty,
+            batch_no: item.batch_no,
+            expiry_date: item.expiry_date,
+            hsn_code: item.hsn_code,
+            pack_mrp: m.packMrp,
+            purchase_price: m.buyPriceBase,
+            gst_rate: parseFloat(item.gst_rate) || 0,
+            sales_price: Number.isFinite(customSell) && customSell > 0 ? customSell : m.autoUnitSell,
+          };
+        })
       };
 
       const res = await api.post('/supplier-invoices', payload);
@@ -408,12 +572,19 @@ const SupplierPage = () => {
     const rows = invItems.map((item, idx) => {
       const qty = Number(item.quantity || 0);
       const freeQty = Number(item.free_quantity || 0);
+      const packSize = resolvePackSize(item.product_type, item.pack_size || 1);
+      const gstRate = Number(item.gst_rate || 0);
       const buyRate = Number(item.purchase_price || 0);
+      const packMrp = Number(item.pack_mrp || 0);
+      const buyWithGst =
+        item.buy_price_with_gst !== undefined && item.buy_price_with_gst !== null && Number(item.buy_price_with_gst) > 0
+          ? Number(item.buy_price_with_gst)
+          : calcBuyWithGst(buyRate, gstRate);
       const sellRate = Number(item.sales_price || 0);
       const lineAmount =
         item.total_amount !== null && item.total_amount !== undefined && Number(item.total_amount) > 0
           ? Number(item.total_amount)
-          : qty * buyRate;
+          : qty * buyWithGst;
 
       totalQty += qty;
       totalFree += freeQty;
@@ -422,18 +593,25 @@ const SupplierPage = () => {
       return {
         index: idx + 1,
         productName: item.product_name || '—',
+        productType: item.product_type || '',
+        packSize,
+        totalUnits: (qty + freeQty) * packSize,
         batchNo: item.batch_no || '—',
         expiryDate: item.expiry_date || '—',
         hsnCode: item.hsn_code || '—',
         qty,
         freeQty,
         buyRate,
+        packMrp,
+        gstRate,
+        buyWithGst,
         sellRate,
         lineAmount
       };
     });
 
     const subtotal = Number(invoice?.subtotal ?? computedSub) || 0;
+    const discountPercent = Number(invoice?.discount_percent || 0);
     const discount = Number(invoice?.discount || 0);
     const otherCrdt = Number(invoice?.other_crdt || 0);
     const coinAdj = Number(invoice?.coin_adj || 0);
@@ -448,6 +626,7 @@ const SupplierPage = () => {
       totalQty,
       totalFree,
       subtotal,
+      discountPercent,
       discount,
       otherCrdt,
       coinAdj,
@@ -475,19 +654,23 @@ const SupplierPage = () => {
               (r) => `
           <tr>
             <td class="c">${r.index}</td>
-            <td class="l bold">${escapeHtml(r.productName)}</td>
+            <td class="l bold">
+              ${escapeHtml(r.productName)}
+              ${r.productType ? `<div style="font-size:9px;font-weight:400;color:#475569;">${escapeHtml(r.productType)}${r.packSize > 1 ? ` (1×${r.packSize}'s)` : ''}</div>` : ''}
+            </td>
             <td class="c mono">${escapeHtml(r.batchNo)}</td>
             <td class="c">${escapeHtml(r.expiryDate)}</td>
             <td class="c">${escapeHtml(r.hsnCode)}</td>
-            <td class="r">${r.qty}</td>
+            <td class="r">${r.qty}${r.packSize > 1 ? `<div style="font-size:9px;color:#475569;">(${r.qty * r.packSize} pcs)</div>` : ''}</td>
             <td class="r">${r.freeQty}</td>
-            <td class="r">₹${r.buyRate.toFixed(2)}</td>
+            <td class="r">₹${r.buyRate.toFixed(2)}${r.gstRate > 0 ? `<div style="font-size:9px;color:#0369a1;">+${r.gstRate}% (₹${r.buyWithGst.toFixed(2)})</div>` : ''}</td>
+            <td class="r">${r.packMrp > 0 ? `₹${r.packMrp.toFixed(2)}` : '—'}</td>
             <td class="r">₹${r.sellRate.toFixed(2)}</td>
             <td class="r bold">₹${r.lineAmount.toFixed(2)}</td>
           </tr>`
             )
             .join('')
-        : `<tr><td colspan="10" class="c" style="padding:18px;color:#64748b;">No line items recorded</td></tr>`;
+        : `<tr><td colspan="11" class="c" style="padding:18px;color:#64748b;">No line items recorded</td></tr>`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -697,7 +880,7 @@ const SupplierPage = () => {
       <div>
         <div class="store-name">BAIRAVA MEDICALS</div>
         <div class="store-meta">No. 175/1 (32/1), Melpatti Ponnappan Salai, Perambur, Chennai - 600011</div>
-        <div class="store-meta">Phone: 98401 50118 &nbsp;|&nbsp; Purchase Stock &amp; Supplier Invoice Record</div>
+        <div class="store-meta">Phone: ${STORE_PHONE} &nbsp;|&nbsp; Purchase Stock &amp; Supplier Invoice Record</div>
       </div>
       <div class="doc-badge">
         <span>Supplier Invoice</span>
@@ -739,9 +922,10 @@ const SupplierPage = () => {
           <th class="c" style="width:10%">HSN</th>
           <th class="r" style="width:6%">Qty</th>
           <th class="r" style="width:6%">Free</th>
-          <th class="r" style="width:9%">Buy (₹)</th>
-          <th class="r" style="width:9%">Sell (₹)</th>
-          <th class="r" style="width:11%">Amount (₹)</th>
+          <th class="r" style="width:9%">Buy Price (₹)</th>
+          <th class="r" style="width:8%">MRP (₹)</th>
+          <th class="r" style="width:8%">Sell (₹)</th>
+          <th class="r" style="width:10%">Amount (₹)</th>
         </tr>
       </thead>
       <tbody>
@@ -759,7 +943,7 @@ const SupplierPage = () => {
 
       <div class="totals-box">
         <div class="tot-row"><span>Subtotal</span><span class="bold">₹${summary.subtotal.toFixed(2)}</span></div>
-        <div class="tot-row"><span>Discount</span><span>-₹${summary.discount.toFixed(2)}</span></div>
+        <div class="tot-row"><span>Discount${summary.discountPercent > 0 ? ` (${summary.discountPercent}%)` : ''}</span><span>-₹${summary.discount.toFixed(2)}</span></div>
         <div class="tot-row"><span>Other Cr/Dt</span><span>${formatSigned(summary.otherCrdt)}</span></div>
         <div class="tot-row"><span>Coin Adjustment</span><span>${formatSigned(summary.coinAdj)}</span></div>
         <div class="tot-net"><span>Net Total</span><span>₹${summary.totalAmount.toFixed(2)}</span></div>
@@ -833,23 +1017,66 @@ const SupplierPage = () => {
 
   // Handle item input change (with medicine autocomplete)
   const handleItemChange = (e) => {
-    const { name, value } = e.target;
+    const { name, value, type: inputType, checked } = e.target;
+    const nextValue = inputType === 'checkbox' ? checked : value;
     setCurrentItem(prev => {
-      const updated = { ...prev, [name]: value };
+      const updated = { ...prev, [name]: nextValue };
+      if (name === 'type') {
+        if (isPackableForm(value, updated.packSize)) {
+          const curPack = parseInt(updated.packSize, 10);
+          updated.packSize = curPack > 1 ? curPack : 10;
+        } else {
+          updated.packSize = 1;
+        }
+        if (parseFloat(updated.packMrp) > 0) {
+          updated.sellPrice = calcUnitPrice(updated.packMrp, resolvePackSize(value, updated.packSize));
+        }
+      } else if (name === 'packSize') {
+        if (parseFloat(updated.packMrp) > 0) {
+          updated.sellPrice = calcUnitPrice(updated.packMrp, resolvePackSize(updated.type, value));
+        }
+      } else if (name === 'packMrp') {
+        updated.sellPrice = parseFloat(value) > 0
+          ? calcUnitPrice(value, resolvePackSize(updated.type, updated.packSize))
+          : '';
+      }
       if (name === 'name' && !editingItemId) {
         const matched = existingProducts.find(
           p => p.name && p.name.toLowerCase() === value.toLowerCase().trim()
         );
         if (matched) {
-          if (!updated.type && matched.type) updated.type = matched.type;
-          if (!updated.model && matched.model) updated.model = matched.model;
-          if (!updated.buyPrice && matched.buyPrice) updated.buyPrice = matched.buyPrice;
-          if (!updated.sellPrice && (matched.sellPrice || matched.mrp)) {
-            updated.sellPrice = matched.sellPrice || matched.mrp;
+          const matchedType = matched.type || '';
+          const matchedPack = resolvePackSize(matchedType, matched.packSize || 1);
+          const matchedGst = parseFloat(matched.gstRate) || 0;
+          const matchedPackBuyIncl =
+            matched.packBuyPrice ?? ((matched.buyPrice || 0) * matchedPack);
+          const matchedBuyBase = matchedPackBuyIncl > 0
+            ? Number((parseFloat(matchedPackBuyIncl) / (1 + matchedGst / 100)).toFixed(2))
+            : 0;
+          const matchedPackMrp =
+            matched.packMrp ?? ((matched.mrp || matched.sellPrice || 0) * matchedPack);
+          const matchedUnitSell =
+            parseFloat(matched.sellPrice) > 0
+              ? parseFloat(matched.sellPrice)
+              : calcUnitPrice(matchedPackMrp, matchedPack);
+
+          if (!updated.type && matchedType) {
+            updated.type = matchedType;
+            updated.packSize = matchedPack;
           }
+          if (!updated.model && matched.model) updated.model = matched.model;
+          if (!updated.gstRate && matchedGst > 0) updated.gstRate = matchedGst;
+          if (!updated.buyPrice && matchedBuyBase) updated.buyPrice = matchedBuyBase;
+          if (!updated.packMrp && matchedPackMrp) updated.packMrp = matchedPackMrp;
+          if (!updated.sellPrice && matchedUnitSell) updated.sellPrice = matchedUnitSell;
           if (!updated.batchNo && matched.batchNo) updated.batchNo = matched.batchNo;
           if (!updated.expiryDate && matched.expiryDate) updated.expiryDate = matched.expiryDate;
           if (!updated.hsnCode && matched.hsnCode) updated.hsnCode = matched.hsnCode;
+          if (!updated.manufacturer && matched.manufacturer) updated.manufacturer = matched.manufacturer;
+          if (!updated.composition && matched.composition) updated.composition = matched.composition;
+          if (!updated.isPrescriptionRequired && matched.isPrescriptionRequired) {
+            updated.isPrescriptionRequired = Boolean(matched.isPrescriptionRequired);
+          }
         }
       }
       return updated;
@@ -1041,11 +1268,17 @@ const SupplierPage = () => {
         type: currentItem.type ? currentItem.type.trim() : null,
         model: currentItem.model ? currentItem.model.trim() : '',
         watts: parseFloat(currentItem.watts) || 0,
+        pack_size: resolvePackSize(currentItem.type, currentItem.packSize || 1),
+        gst_rate: parseFloat(currentItem.gstRate) || 0,
         buy_price: parseFloat(currentItem.buyPrice) || 0,
+        pack_mrp: parseFloat(currentItem.packMrp) || 0,
         sell_price: parseFloat(currentItem.sellPrice) || 0,
         batch_no: currentItem.batchNo ? currentItem.batchNo.trim() : '',
         expiry_date: currentItem.expiryDate ? currentItem.expiryDate.trim() : '',
         hsn_code: currentItem.hsnCode ? currentItem.hsnCode.trim() : '',
+        manufacturer: currentItem.manufacturer ? currentItem.manufacturer.trim() : '',
+        composition: currentItem.composition ? currentItem.composition.trim() : '',
+        is_prescription_required: Boolean(currentItem.isPrescriptionRequired),
         quantity: Math.max(0, parseInt(currentItem.quantity, 10) || 0),
         attachment: attachmentPath
       };
@@ -1066,11 +1299,17 @@ const SupplierPage = () => {
           type: '',
           model: '',
           watts: '',
+          packSize: 1,
+          gstRate: DEFAULT_GST_RATE,
           buyPrice: '',
+          packMrp: '',
           sellPrice: '',
           batchNo: '',
           expiryDate: '',
           hsnCode: '',
+          manufacturer: '',
+          composition: '',
+          isPrescriptionRequired: false,
           quantity: 0,
           attachment: ''
         });
@@ -1138,11 +1377,17 @@ const SupplierPage = () => {
       type: item.type || '',
       model: item.model || '',
       watts: item.watts || '',
+      packSize: resolvePackSize(item.type, item.pack_size || item.packSize || 1),
+      gstRate: item.gst_rate ?? item.gstRate ?? DEFAULT_GST_RATE,
       buyPrice: item.buy_price ?? '',
+      packMrp: item.pack_mrp ?? item.packMrp ?? '',
       sellPrice: item.sell_price ?? '',
       batchNo: item.batch_no || '',
       expiryDate: item.expiry_date || '',
       hsnCode: item.hsn_code || '',
+      manufacturer: item.manufacturer || '',
+      composition: item.composition || '',
+      isPrescriptionRequired: Boolean(item.is_prescription_required ?? item.isPrescriptionRequired),
       quantity: item.quantity ?? 0,
       attachment: item.attachment || ''
     });
@@ -1298,11 +1543,16 @@ const SupplierPage = () => {
       type: '',
       model: '',
       watts: '',
+      packSize: 1,
+      gstRate: 0,
       buyPrice: '',
       sellPrice: '',
       batchNo: '',
       expiryDate: '',
       hsnCode: '',
+      manufacturer: '',
+      composition: '',
+      isPrescriptionRequired: false,
       quantity: 0,
       attachment: ''
     });
@@ -2370,7 +2620,9 @@ const SupplierPage = () => {
                       </td>
                       <td style={styles.td}>
                         <span style={{ color: '#f59e0b' }}>
-                          ₹{(inv.discount || 0).toFixed(2)}
+                          {Number(inv.discount_percent || 0) > 0
+                            ? `${inv.discount_percent}% (-₹${(inv.discount || 0).toFixed(2)})`
+                            : `₹${(inv.discount || 0).toFixed(2)}`}
                         </span>
                       </td>
                       <td style={styles.td}>
@@ -2430,8 +2682,11 @@ const SupplierPage = () => {
                 <tr>
                   <th style={styles.th}>Item Name</th>
                   <th style={styles.th}>Type</th>
+                  <th style={styles.th}>Package</th>
                   {!isMobile && <th style={styles.th}>Strength</th>}
                   <th style={styles.th}>Buy Price</th>
+                  <th style={styles.th}>MRP</th>
+                  <th style={styles.th}>Sell Price</th>
                   <th style={styles.th}>Qty (Synced)</th>
                   {!isMobile && <th style={styles.th}>Attachment</th>}
                   <th style={styles.th}>Actions</th>
@@ -2440,12 +2695,19 @@ const SupplierPage = () => {
               <tbody>
                 {supplierItems.length === 0 ? (
                   <tr>
-                    <td colSpan={isMobile ? 5 : 7} style={styles.emptyState}>
+                    <td colSpan={isMobile ? 8 : 10} style={styles.emptyState}>
                       No items added yet. Click "Add Item" to add products.
                     </td>
                   </tr>
                 ) : (
-                  supplierItems.map(item => (
+                  supplierItems.map(item => {
+                    const packSize = resolvePackSize(item.type, item.pack_size || item.packSize || 1);
+                    const packable = isPackableForm(item.type, packSize);
+                    const itemPackMrp = parseFloat(item.pack_mrp ?? item.packMrp ?? 0) || 0;
+                    const unitSell = parseFloat(item.sell_price || 0) > 0
+                      ? parseFloat(item.sell_price)
+                      : (itemPackMrp > 0 ? calcUnitPrice(itemPackMrp, packSize) : 0);
+                    return (
                     <tr key={item.id}>
                       <td style={styles.td}>
                         <span style={{ fontWeight: '500', color: '#fff' }}>{item.name}</span>
@@ -2464,16 +2726,50 @@ const SupplierPage = () => {
                           {item.type || '—'}
                         </span>
                       </td>
+                      <td style={styles.td}>
+                        {packable ? (
+                          <span style={{ background: 'rgba(37, 99, 235, 0.2)', color: '#60a5fa', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600' }}>
+                            1×{packSize}&apos;s
+                          </span>
+                        ) : (
+                          <span style={{ color: '#34d399', fontSize: '11px' }}>Unit (1)</span>
+                        )}
+                      </td>
                       {!isMobile && <td style={styles.td}>
                         <span style={{ fontFamily: 'monospace' }}>{item.model || '—'}</span>
                       </td>}
                       <td style={styles.td}>
-                        <span style={{ fontWeight: '600', color: '#10b981' }}>₹{(item.buy_price || 0).toFixed(2)}</span>
+                        <span style={{ fontWeight: '600', color: '#10b981' }}>
+                          ₹{calcBuyWithGst(item.buy_price || 0, item.gst_rate || 0).toFixed(2)}
+                        </span>
+                        {Number(item.gst_rate || 0) > 0 && (
+                          <div style={{ fontSize: '10px', color: '#38bdf8' }}>
+                            Buy ₹{(item.buy_price || 0).toFixed(2)} + {item.gst_rate}% GST
+                          </div>
+                        )}
+                      </td>
+                      <td style={styles.td}>
+                        <span style={{ fontWeight: '600', color: '#38bdf8' }}>
+                          {itemPackMrp > 0 ? `₹${itemPackMrp.toFixed(2)}` : '—'}
+                        </span>
+                      </td>
+                      <td style={styles.td}>
+                        <span style={{ fontWeight: '600', color: '#fbbf24' }}>
+                          ₹{unitSell.toFixed(2)}
+                        </span>
+                        {packable && packSize > 1 && (
+                          <div style={{ fontSize: '10px', color: '#94a3b8' }}>per unit</div>
+                        )}
                       </td>
                       <td style={styles.td}>
                         <span style={{ ...styles.quantityBadge, minWidth: '32px', textAlign: 'center', backgroundColor: '#0f172a', border: '1px solid #334155', display: 'inline-block' }}>
                           {item.quantity || 0}
                         </span>
+                        {packable && packSize > 1 && (
+                          <div style={{ fontSize: '10px', color: '#94a3b8', marginTop: '2px' }}>
+                            ({(item.quantity || 0) * packSize} pcs)
+                          </div>
+                        )}
                       </td>
                       {!isMobile && <td style={styles.td}>
                         {item.attachment ? (
@@ -2509,7 +2805,8 @@ const SupplierPage = () => {
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -2848,8 +3145,8 @@ const SupplierPage = () => {
 
           <form onSubmit={addItem}>
             <div style={styles.formGrid}>
-              <div style={styles.formGroup}>
-                <label style={styles.label}>Item / Medicine Name *</label>
+              <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
+                <label style={styles.label}>Medicine Name *</label>
                 <input
                   type="text"
                   name="name"
@@ -2857,27 +3154,53 @@ const SupplierPage = () => {
                   list="supplier-item-med-options"
                   value={currentItem.name}
                   onChange={handleItemChange}
-                  placeholder="e.g., Paracetamol"
+                  placeholder="Enter medicine / product name"
                   style={styles.input}
                   disabled={loading}
                 />
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Type / Form</label>
+                <label style={styles.label}>Batch Number</label>
                 <input
                   type="text"
-                  name="type"
-                  value={currentItem.type}
+                  name="batchNo"
+                  value={currentItem.batchNo}
                   onChange={handleItemChange}
-                  placeholder="e.g., Tablet/Capsule"
+                  placeholder="e.g., AM12345"
                   style={styles.input}
                   disabled={loading}
                 />
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Strength</label>
+                <label style={styles.label}>Expiry Date (MM/YYYY)</label>
+                <input
+                  type="text"
+                  name="expiryDate"
+                  maxLength={7}
+                  placeholder="MM/YYYY"
+                  value={
+                    /^\d{4}-\d{2}/.test(currentItem.expiryDate || '')
+                      ? formatExpiryMonthYear(currentItem.expiryDate)
+                      : (currentItem.expiryDate || '')
+                  }
+                  onChange={(e) =>
+                    handleItemChange({
+                      target: {
+                        name: 'expiryDate',
+                        value: sanitizeExpiryMonthYearInput(e.target.value),
+                        type: 'text',
+                      },
+                    })
+                  }
+                  style={styles.input}
+                  disabled={loading}
+                />
+              </div>
+
+              <div style={styles.formGroup}>
+                <label style={styles.label}>Strength / Dose</label>
                 <input
                   type="text"
                   name="model"
@@ -2890,29 +3213,154 @@ const SupplierPage = () => {
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Quantity *</label>
-                <input
-                  type="number"
-                  name="quantity"
-                  required
-                  value={currentItem.quantity}
+                <label style={styles.label}>Medicine Form</label>
+                <select
+                  name="type"
+                  value={currentItem.type}
                   onChange={handleItemChange}
-                  placeholder="e.g., 100"
-                  min="0"
-                  step="1"
+                  style={styles.input}
+                  disabled={loading}
+                >
+                  <option value="">Select Form</option>
+                  {MEDICINE_FORMS.map(form => (
+                    <option key={form} value={form}>{form}</option>
+                  ))}
+                  {currentItem.type && !MEDICINE_FORMS.includes(currentItem.type) && (
+                    <option value={currentItem.type}>{currentItem.type}</option>
+                  )}
+                </select>
+              </div>
+
+              {isPackableForm(currentItem.type, currentItem.packSize) ? (
+                <div style={{ ...styles.formGroup, ...styles.fullWidth, backgroundColor: '#0f172a', border: '1px solid #1d4ed8', borderRadius: '8px', padding: '12px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: '600', color: '#60a5fa', marginBottom: '10px' }}>
+                    📦 Package Configuration ({currentItem.quantity ?? 0} × {currentItem.packSize ?? 1}&apos;s = {(parseInt(currentItem.quantity, 10) || 0) * resolvePackSize(currentItem.type, currentItem.packSize)} total units)
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={styles.label}>Units per Package (n per strip/pack) *</label>
+                      <input
+                        type="number"
+                        name="packSize"
+                        min="0"
+                        step="1"
+                        value={currentItem.packSize ?? ""}
+                        onChange={handleItemChange}
+                        placeholder="e.g., 10"
+                        style={styles.input}
+                        disabled={loading}
+                      />
+                    </div>
+                    <div>
+                      <label style={styles.label}>Quantity (No. of Packs) *</label>
+                      <input
+                        type="number"
+                        name="quantity"
+                        required
+                        min="0"
+                        step="1"
+                        value={currentItem.quantity ?? ""}
+                        onChange={handleItemChange}
+                        placeholder="e.g., 1"
+                        style={styles.input}
+                        disabled={loading}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={styles.label}>Packaging</label>
+                      <div style={{ ...styles.input, color: '#34d399', backgroundColor: '#0f172a' }}>
+                        {currentItem.type ? `Unit (${currentItem.type} - no pack split)` : 'Single Unit (1)'}
+                      </div>
+                    </div>
+                    <div>
+                      <label style={styles.label}>Quantity *</label>
+                      <input
+                        type="number"
+                        name="quantity"
+                        required
+                        min="0"
+                        step="1"
+                        value={currentItem.quantity ?? ""}
+                        onChange={handleItemChange}
+                        placeholder="0"
+                        style={styles.input}
+                        disabled={loading}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div style={styles.formGroup}>
+                <label style={styles.label}>Manufacturer</label>
+                <input
+                  type="text"
+                  name="manufacturer"
+                  value={currentItem.manufacturer || ''}
+                  onChange={handleItemChange}
+                  placeholder="e.g., Cipla"
                   style={styles.input}
                   disabled={loading}
                 />
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Buy Price (₹)</label>
+                <label style={styles.label}>HSN Code</label>
+                <input
+                  type="text"
+                  name="hsnCode"
+                  value={currentItem.hsnCode || ''}
+                  onChange={handleItemChange}
+                  placeholder="e.g., 3004"
+                  style={styles.input}
+                  disabled={loading}
+                />
+              </div>
+
+              <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
+                <label style={{ ...styles.label, display: 'flex', alignItems: 'center', cursor: 'pointer', textTransform: 'none' }}>
+                  <input
+                    type="checkbox"
+                    name="isPrescriptionRequired"
+                    checked={Boolean(currentItem.isPrescriptionRequired)}
+                    onChange={handleItemChange}
+                    style={{ marginRight: '8px', width: '18px', height: '18px' }}
+                    disabled={loading}
+                  />
+                  Requires Prescription (Schedule H/H1)
+                </label>
+              </div>
+
+              <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
+                <label style={styles.label}>Composition / Generic Name</label>
+                <textarea
+                  name="composition"
+                  value={currentItem.composition || ''}
+                  onChange={handleItemChange}
+                  placeholder="e.g., Paracetamol 500mg"
+                  rows="2"
+                  style={styles.textarea}
+                  disabled={loading}
+                />
+              </div>
+
+              <div style={styles.formGroup}>
+                <label style={styles.label}>
+                  {isPackableForm(currentItem.type, currentItem.packSize)
+                    ? `Buy Price (₹ for ${currentItem.packSize || 1}'s pack)`
+                    : 'Buy Price (₹)'}
+                </label>
                 <input
                   type="number"
                   name="buyPrice"
-                  value={currentItem.buyPrice}
+                  value={currentItem.buyPrice ?? ""}
                   onChange={handleItemChange}
-                  placeholder="e.g., 150"
+                  placeholder="0.00 (supplier rate)"
                   min="0"
                   step="0.01"
                   style={styles.input}
@@ -2921,43 +3369,76 @@ const SupplierPage = () => {
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Sell Price / MRP (₹)</label>
+                <label style={styles.label}>GST (%) — added to Buy Price</label>
+                <select
+                  name="gstRate"
+                  value={Number(currentItem.gstRate || 0)}
+                  onChange={handleItemChange}
+                  style={styles.input}
+                  disabled={loading}
+                >
+                  {GST_RATES.map(g => (
+                    <option key={g.value} value={g.value}>{g.label}</option>
+                  ))}
+                </select>
+                {parseFloat(currentItem.buyPrice) > 0 && (
+                  <div style={{ fontSize: '11px', color: '#38bdf8', marginTop: '4px' }}>
+                    Buy + GST: ₹{calcBuyWithGst(currentItem.buyPrice, currentItem.gstRate).toFixed(2)}
+                  </div>
+                )}
+              </div>
+
+              <div style={styles.formGroup}>
+                <label style={styles.label}>
+                  {isPackableForm(currentItem.type, currentItem.packSize)
+                    ? `MRP (₹ for ${currentItem.packSize || 1}'s pack)`
+                    : 'MRP (₹)'}
+                </label>
+                <input
+                  type="number"
+                  name="packMrp"
+                  value={currentItem.packMrp ?? ""}
+                  onChange={handleItemChange}
+                  placeholder="0.00 (printed on package)"
+                  min="0"
+                  step="0.01"
+                  style={styles.input}
+                  disabled={loading}
+                />
+              </div>
+
+              <div style={styles.formGroup}>
+                <label style={styles.label}>
+                  {isPackableForm(currentItem.type, currentItem.packSize)
+                    ? 'Sell Price (₹ per Tablet / Unit)'
+                    : 'Sell Price (₹ per Unit)'}
+                </label>
                 <input
                   type="number"
                   name="sellPrice"
-                  value={currentItem.sellPrice}
+                  value={currentItem.sellPrice ?? ""}
                   onChange={handleItemChange}
-                  placeholder="e.g., 200"
+                  placeholder="Auto from MRP ÷ Pack size"
                   min="0"
                   step="0.01"
                   style={styles.input}
                   disabled={loading}
                 />
+                {isPackableForm(currentItem.type, currentItem.packSize) && parseFloat(currentItem.packMrp) > 0 && (
+                  <div style={{ fontSize: '11px', color: '#10b981', marginTop: '4px' }}>
+                    Auto from MRP ÷ {currentItem.packSize || 1}: ₹{calcUnitPrice(currentItem.packMrp, currentItem.packSize).toFixed(2)} / unit
+                  </div>
+                )}
               </div>
 
               <div style={styles.formGroup}>
-                <label style={styles.label}>Batch No</label>
-                <input
-                  type="text"
-                  name="batchNo"
-                  value={currentItem.batchNo}
-                  onChange={handleItemChange}
-                  placeholder="e.g., B1234"
-                  style={styles.input}
-                  disabled={loading}
-                />
-              </div>
-
-              <div style={styles.formGroup}>
-                <label style={styles.label}>Expiry Date</label>
-                <input
-                  type="date"
-                  name="expiryDate"
-                  value={currentItem.expiryDate}
-                  onChange={handleItemChange}
-                  style={styles.input}
-                  disabled={loading}
-                />
+                <label style={styles.label}>Amount (₹)</label>
+                <div style={{ ...styles.input, color: '#10b981', fontWeight: '600', backgroundColor: '#0f172a' }}>
+                  ₹{(
+                    (parseFloat(currentItem.sellPrice) || calcUnitPrice(currentItem.packMrp || 0, resolvePackSize(currentItem.type, currentItem.packSize))) *
+                    ((parseInt(currentItem.quantity, 10) || 0) * resolvePackSize(currentItem.type, currentItem.packSize))
+                  ).toFixed(2)}
+                </div>
               </div>
 
               <div style={{ ...styles.formGroup, ...styles.fullWidth }}>
@@ -3024,7 +3505,7 @@ const SupplierPage = () => {
         <div
           style={{
             ...styles.popup,
-            width: isMobile ? "98%" : "1100px",
+            width: isMobile ? "98%" : "1320px",
             maxWidth: "98%",
             maxHeight: "92vh",
           }}
@@ -3204,27 +3685,49 @@ const SupplierPage = () => {
                   backgroundColor: "#0f172a",
                 }}
               >
-                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "950px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "1420px", tableLayout: "fixed" }}>
                   <thead>
                     <tr style={{ backgroundColor: "#1e293b" }}>
-                      <th style={{ ...styles.th, width: "22%" }}>Medicine Name *</th>
-                      <th style={{ ...styles.th, width: "8%" }}>Qty *</th>
-                      <th style={{ ...styles.th, width: "8%" }}>Free Qty</th>
-                      <th style={{ ...styles.th, width: "11%" }}>Batch No</th>
-                      <th style={{ ...styles.th, width: "11%" }}>Expiry Date</th>
-                      <th style={{ ...styles.th, width: "10%" }}>HSN Code</th>
-                      <th style={{ ...styles.th, width: "11%" }}>Buy Price (₹) *</th>
-                      <th style={{ ...styles.th, width: "11%" }}>Sell Price (₹)</th>
-                      <th style={{ ...styles.th, width: "10%" }}>Total (₹)</th>
-                      <th style={{ ...styles.th, width: "5%" }}></th>
+                      <th style={{ ...styles.th, width: "14%", padding: "12px 8px" }}>Medicine Name *</th>
+                      <th style={{ ...styles.th, width: "8%", padding: "12px 6px" }}>Form</th>
+                      <th style={{ ...styles.th, width: "6%", padding: "12px 6px" }}>Pack</th>
+                      <th style={{ ...styles.th, width: "6%", padding: "12px 6px" }}>Qty *</th>
+                      <th style={{ ...styles.th, width: "5%", padding: "12px 6px" }}>Free</th>
+                      <th style={{ ...styles.th, width: "8%", padding: "12px 6px" }}>Batch No</th>
+                      <th style={{ ...styles.th, width: "9%", padding: "12px 6px" }}>Expiry</th>
+                      <th style={{ ...styles.th, width: "6%", padding: "12px 6px" }}>HSN</th>
+                      <th style={{ ...styles.th, width: "9%", padding: "12px 6px" }}>Buy Price (₹) *</th>
+                      <th style={{ ...styles.th, width: "6%", padding: "12px 6px" }}>GST %</th>
+                      <th style={{ ...styles.th, width: "8%", padding: "12px 6px" }}>MRP (₹)</th>
+                      <th style={{ ...styles.th, width: "8%", padding: "12px 6px" }}>Sell Price (₹)</th>
+                      <th style={{ ...styles.th, width: "7%", padding: "12px 6px" }}>Total (₹)</th>
+                      <th style={{ ...styles.th, width: "40px", padding: "12px 4px", textAlign: "center" }}></th>
                     </tr>
                   </thead>
                   <tbody>
                     {currentInvoice.items.map((item, index) => {
-                      const rowTotal = (parseFloat(item.quantity) || 0) * (parseFloat(item.purchase_price) || 0);
+                      const {
+                        packable,
+                        packCount,
+                        qtyVal,
+                        packMrp,
+                        buyWithGst,
+                        rowTotal,
+                        autoUnitSell,
+                        totalPcs,
+                      } = getInvoiceRowMetrics(item);
+
+                      const invCellStyle = { padding: "8px 6px", verticalAlign: "top" };
+                      const invInputStyle = {
+                        ...styles.input,
+                        padding: "8px 8px",
+                        height: "38px",
+                        boxSizing: "border-box",
+                      };
+
                       return (
                         <tr key={index} style={{ borderBottom: "1px solid #1e293b" }}>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="text"
                               required
@@ -3234,36 +3737,85 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "product_name", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
+                            <select
+                              value={item.product_type || ""}
+                              onChange={(e) =>
+                                handleInvoiceItemChange(index, "product_type", e.target.value)
+                              }
+                              style={invInputStyle}
+                            >
+                              <option value="">Form</option>
+                              {MEDICINE_FORMS.map((form) => (
+                                <option key={form} value={form}>{form}</option>
+                              ))}
+                              {item.product_type && !MEDICINE_FORMS.includes(item.product_type) && (
+                                <option value={item.product_type}>{item.product_type}</option>
+                              )}
+                            </select>
+                          </td>
+                          <td style={invCellStyle}>
+                            {packable ? (
+                              <div>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  placeholder="0"
+                                  value={item.pack_count ?? ""}
+                                  onChange={(e) =>
+                                    handleInvoiceItemChange(index, "pack_count", e.target.value)
+                                  }
+                                  title="Number of packs/strips"
+                                  style={invInputStyle}
+                                />
+                                <div style={{ fontSize: "10px", color: "#60a5fa", marginTop: "3px", whiteSpace: "nowrap" }}>
+                                  {packCount}×{qtyVal}&apos;s
+                                </div>
+                              </div>
+                            ) : (
+                              <div style={{ height: "38px", display: "flex", alignItems: "center", fontSize: "11px", color: "#34d399", whiteSpace: "nowrap" }}>
+                                Unit (1)
+                              </div>
+                            )}
+                          </td>
+                          <td style={invCellStyle}>
                             <input
                               type="number"
                               required
-                              min="1"
+                              min="0"
                               step="1"
-                              value={item.quantity}
+                              placeholder="0"
+                              value={item.quantity ?? ""}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "quantity", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              title={packable ? "Tablets/units per pack" : "Quantity"}
+                              style={invInputStyle}
                             />
+                            {packable && (
+                              <div style={{ fontSize: "10px", color: "#38bdf8", marginTop: "3px", whiteSpace: "nowrap" }}>
+                                = {totalPcs} pcs
+                              </div>
+                            )}
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="number"
                               min="0"
                               step="1"
                               placeholder="0"
-                              value={item.free_quantity}
+                              value={item.free_quantity ?? ""}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "free_quantity", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="text"
                               placeholder="Batch"
@@ -3271,21 +3823,27 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "batch_no", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="text"
-                              placeholder="MM/YYYY or Date"
-                              value={item.expiry_date}
-                              onChange={(e) =>
-                                handleInvoiceItemChange(index, "expiry_date", e.target.value)
+                              maxLength={7}
+                              placeholder="MM/YYYY"
+                              value={
+                                /^\d{4}-\d{2}/.test(item.expiry_date || '')
+                                  ? formatExpiryMonthYear(item.expiry_date)
+                                  : (item.expiry_date || '')
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              onChange={(e) =>
+                                handleInvoiceItemChange(index, "expiry_date", sanitizeExpiryMonthYearInput(e.target.value))
+                              }
+                              title="Expiry in MM/YYYY format"
+                              style={invInputStyle}
                             />
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="text"
                               placeholder="HSN"
@@ -3293,44 +3851,87 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "hsn_code", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
                             <input
                               type="number"
                               required
                               min="0"
                               step="0.01"
                               placeholder="0.00"
-                              value={item.purchase_price}
+                              value={item.purchase_price ?? ""}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "purchase_price", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
+                            {Number(item.gst_rate || 0) > 0 && (
+                              <div style={{ fontSize: "10px", color: "#38bdf8", marginTop: "3px", whiteSpace: "nowrap" }}>
+                                +GST: ₹{buyWithGst.toFixed(2)}
+                              </div>
+                            )}
                           </td>
-                          <td style={{ padding: "8px" }}>
+                          <td style={invCellStyle}>
+                            <select
+                              value={Number(item.gst_rate || 0)}
+                              onChange={(e) =>
+                                handleInvoiceItemChange(index, "gst_rate", e.target.value)
+                              }
+                              style={invInputStyle}
+                            >
+                              {GST_RATES.map((g) => (
+                                <option key={g.value} value={g.value}>{g.value}%</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td style={invCellStyle}>
                             <input
                               type="number"
                               min="0"
                               step="0.01"
                               placeholder="0.00"
-                              value={item.sales_price}
+                              value={item.pack_mrp ?? ""}
+                              onChange={(e) =>
+                                handleInvoiceItemChange(index, "pack_mrp", e.target.value)
+                              }
+                              title="Printed MRP per pack/unit"
+                              style={invInputStyle}
+                            />
+                          </td>
+                          <td style={invCellStyle}>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={item.sales_price ?? ""}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "sales_price", e.target.value)
                               }
-                              style={{ ...styles.input, padding: "8px 10px" }}
+                              style={invInputStyle}
                             />
+                            {packable && packMrp > 0 && qtyVal > 0 && (
+                              <div style={{ fontSize: "10px", color: "#10b981", marginTop: "3px", whiteSpace: "nowrap" }}>
+                                1 pc: ₹{autoUnitSell.toFixed(2)}
+                              </div>
+                            )}
                           </td>
-                          <td style={{ padding: "8px", fontWeight: "600", color: "#10b981" }}>
-                            ₹{rowTotal.toFixed(2)}
+                          <td style={invCellStyle}>
+                            <div style={{ height: "38px", display: "flex", alignItems: "center", fontWeight: "600", color: "#10b981", whiteSpace: "nowrap" }}>
+                              ₹{rowTotal.toFixed(2)}
+                            </div>
                           </td>
-                          <td style={{ padding: "8px", textAlign: "center" }}>
+                          <td style={{ ...invCellStyle, textAlign: "center" }}>
                             <button
                               type="button"
                               onClick={() => removeInvoiceItemRow(index)}
                               style={{
+                                height: "38px",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
                                 background: "none",
                                 border: "none",
                                 color: "#ef4444",
@@ -3354,37 +3955,44 @@ const SupplierPage = () => {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: isMobile ? "1fr" : "repeat(5, 1fr)",
+                gridTemplateColumns: isMobile ? "1fr" : "repeat(5, minmax(0, 1fr))",
                 gap: "12px",
                 backgroundColor: "#0f172a",
                 padding: "16px",
                 borderRadius: "10px",
                 border: "1px solid #334155",
-                alignItems: "center",
+                alignItems: "start",
               }}
             >
               <div>
-                <label style={styles.label}>Subtotal (₹)</label>
-                <div style={{ fontSize: "16px", fontWeight: "600", color: "#fff", padding: "10px 0" }}>
+                <label style={styles.label}>Subtotal (incl. GST)</label>
+                <div style={{ height: "42px", display: "flex", alignItems: "center", fontSize: "18px", fontWeight: "700", color: "#fff" }}>
                   ₹{calculateInvoiceSubtotal().toFixed(2)}
+                </div>
+                <div style={{ fontSize: "11px", color: "#38bdf8", marginTop: "4px" }}>
+                  GST Added: +₹{calculateInvoiceTotalGst().toFixed(2)}
                 </div>
               </div>
 
               <div>
-                <label style={styles.label}>Discount (₹)</label>
+                <label style={styles.label}>Discount (%)</label>
                 <input
                   type="number"
                   min="0"
+                  max="100"
                   step="0.01"
-                  value={currentInvoice.discount}
+                  value={currentInvoice.discount_percent}
                   onChange={(e) =>
                     setCurrentInvoice((prev) => ({
                       ...prev,
-                      discount: e.target.value,
+                      discount_percent: e.target.value,
                     }))
                   }
-                  style={styles.input}
+                  style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
+                <div style={{ fontSize: "11px", color: "#f59e0b", marginTop: "4px" }}>
+                  -₹{calculateInvoiceDiscountAmount().toFixed(2)}
+                </div>
               </div>
 
               <div>
@@ -3400,7 +4008,7 @@ const SupplierPage = () => {
                       other_crdt: e.target.value,
                     }))
                   }
-                  style={styles.input}
+                  style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
               </div>
 
@@ -3417,7 +4025,7 @@ const SupplierPage = () => {
                       coin_adj: e.target.value,
                     }))
                   }
-                  style={styles.input}
+                  style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
               </div>
 
@@ -3428,6 +4036,10 @@ const SupplierPage = () => {
                   borderRadius: "8px",
                   border: "1px solid #10b981",
                   textAlign: "center",
+                  alignSelf: "stretch",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "center",
                 }}
               >
                 <div style={{ color: "#94a3b8", fontSize: "11px", textTransform: "uppercase", fontWeight: "600" }}>
@@ -3575,7 +4187,7 @@ const SupplierPage = () => {
                     No. 175/1 (32/1), Melpatti Ponnappan Salai, Perambur, Chennai - 600011
                   </div>
                   <div style={{ fontSize: "11px", color: "#475569", marginTop: "2px" }}>
-                    Phone: 98401 50118 | Purchase Stock &amp; Supplier Invoice Record
+                    Phone: {STORE_PHONE} | Purchase Stock &amp; Supplier Invoice Record
                   </div>
                 </div>
                 <div style={{ textAlign: isMobile ? "left" : "right" }}>
@@ -3654,7 +4266,8 @@ const SupplierPage = () => {
                       <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "center" }}>HSN</th>
                       <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Qty</th>
                       <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Free</th>
-                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Buy (₹)</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Buy Price (₹)</th>
+                      <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>MRP (₹)</th>
                       <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Sell (₹)</th>
                       <th style={{ padding: "7px 6px", border: "1px solid #0f172a", textAlign: "right" }}>Amount (₹)</th>
                     </tr>
@@ -3662,7 +4275,7 @@ const SupplierPage = () => {
                   <tbody>
                     {summary.rows.length === 0 ? (
                       <tr>
-                        <td colSpan={10} style={{ padding: "16px", textAlign: "center", color: "#64748b", border: "1px solid #cbd5e1" }}>
+                        <td colSpan={11} style={{ padding: "16px", textAlign: "center", color: "#64748b", border: "1px solid #cbd5e1" }}>
                           No medicine items recorded on this invoice.
                         </td>
                       </tr>
@@ -3670,13 +4283,33 @@ const SupplierPage = () => {
                       summary.rows.map((r, i) => (
                         <tr key={r.index} style={{ backgroundColor: i % 2 === 1 ? "#f8fafc" : "#ffffff" }}>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.index}</td>
-                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", fontWeight: 600 }}>{r.productName}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", fontWeight: 600 }}>
+                            {r.productName}
+                            {r.productType && (
+                              <div style={{ fontSize: "10px", fontWeight: 400, color: "#475569" }}>
+                                {r.productType}{r.packSize > 1 ? ` (1×${r.packSize}'s)` : ''}
+                              </div>
+                            )}
+                          </td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center", fontFamily: "monospace" }}>{r.batchNo}</td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.expiryDate}</td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "center" }}>{r.hsnCode}</td>
-                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>{r.qty}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>
+                            {r.qty}
+                            {r.packSize > 1 && (
+                              <div style={{ fontSize: "10px", color: "#475569" }}>({r.qty * r.packSize} pcs)</div>
+                            )}
+                          </td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>{r.freeQty}</td>
-                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>₹{r.buyRate.toFixed(2)}</td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>
+                            ₹{r.buyRate.toFixed(2)}
+                            {r.gstRate > 0 && (
+                              <div style={{ fontSize: "10px", color: "#0369a1" }}>+{r.gstRate}% (₹{r.buyWithGst.toFixed(2)})</div>
+                            )}
+                          </td>
+                          <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>
+                            {r.packMrp > 0 ? `₹${r.packMrp.toFixed(2)}` : '—'}
+                          </td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right" }}>₹{r.sellRate.toFixed(2)}</td>
                           <td style={{ padding: "6px", border: "1px solid #cbd5e1", textAlign: "right", fontWeight: 700 }}>
                             ₹{r.lineAmount.toFixed(2)}
@@ -3712,7 +4345,7 @@ const SupplierPage = () => {
                     <strong>₹{summary.subtotal.toFixed(2)}</strong>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>
-                    <span>Discount</span>
+                    <span>Discount{summary.discountPercent > 0 ? ` (${summary.discountPercent}%)` : ''}</span>
                     <span>-₹{summary.discount.toFixed(2)}</span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 10px", fontSize: "11px", borderBottom: "1px solid #e2e8f0" }}>

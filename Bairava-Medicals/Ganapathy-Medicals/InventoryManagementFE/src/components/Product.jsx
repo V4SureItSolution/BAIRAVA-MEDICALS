@@ -9,6 +9,18 @@ import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import axios from "axios";
 import { notifyInventorySync, subscribeInventorySync } from "../utils/inventorySync";
+import {
+  MEDICINE_FORMS,
+  GST_RATES,
+  DEFAULT_GST_RATE,
+  isPackableForm,
+  resolvePackSize,
+  calcBuyWithGst,
+  calcUnitPrice,
+  formatExpiryMonthYear,
+  sanitizeExpiryMonthYearInput,
+  parseExpiryDate,
+} from "../utils/medicinePackaging";
 
 // Helper to replace fetch with axios under the hood
 const axiosRequest = async (url, options = {}) => {
@@ -162,7 +174,8 @@ export default function ItemsPage() {
 
   const getExpiryStatus = (expiryDate) => {
     if (!expiryDate) return { color: 'inherit', label: '' };
-    const expiry = new Date(expiryDate);
+    const expiry = parseExpiryDate(expiryDate);
+    if (!expiry) return { color: 'inherit', label: '' };
     const today = new Date();
     const diffTime = expiry - today;
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -354,15 +367,26 @@ export default function ItemsPage() {
 
   // ================= CALCULATE AMOUNT =================
   const calculateAmount = (item, preserveRawInputs = false) => {
-    const mrpNum = parseFloat(item.mrp) || 0;
+    const packSize = resolvePackSize(item.type, item.packSize || 1);
+    const hasPackMrp = item.packMrp !== undefined && item.packMrp !== null && item.packMrp !== "";
+    const packMrpNum = hasPackMrp
+      ? (parseFloat(item.packMrp) || 0)
+      : (parseFloat(item.mrp) || 0) * packSize;
+    const mrpNum = hasPackMrp
+      ? calcUnitPrice(packMrpNum, packSize)
+      : (parseFloat(item.mrp) || 0);
+    const rawSell = parseFloat(item.sellPrice);
+    const unitPrice = Number.isFinite(rawSell) && rawSell > 0 ? rawSell : mrpNum;
     const qtyNum = parseInt(item.quantity, 10) || 0;
-    const amount = (mrpNum * qtyNum).toFixed(2);
+    const amount = (unitPrice * qtyNum).toFixed(2);
 
     return {
       ...item,
       amount,
+      packSize: preserveRawInputs ? item.packSize : packSize,
+      packMrp: preserveRawInputs ? item.packMrp : packMrpNum,
       buyPrice: preserveRawInputs ? item.buyPrice : (parseFloat(item.buyPrice) || 0),
-      sellPrice: preserveRawInputs ? item.sellPrice : (parseFloat(item.sellPrice) || 0),
+      sellPrice: preserveRawInputs ? item.sellPrice : unitPrice,
       mrp: preserveRawInputs ? item.mrp : mrpNum,
       quantity: preserveRawInputs ? item.quantity : qtyNum
     };
@@ -382,15 +406,95 @@ export default function ItemsPage() {
     );
   };
 
+  const isAutoMatchedSell = (item) => {
+    if (!item.sellPriceManual) return true;
+    const s = parseFloat(item.sellPrice);
+    if (!Number.isFinite(s) || s <= 0) return true;
+    const pSize = resolvePackSize(item.type, item.packSize || 1);
+    const pMrp = parseFloat(item.packMrp) || 0;
+    if (pMrp <= 0) return false;
+    const autoNoGst = calcUnitPrice(pMrp, pSize);
+    return Math.abs(s - autoNoGst) < 0.01;
+  };
+
   // ================= EDIT ITEM FUNCTIONS =================
   const handleEditClick = (item) => {
-    setEditingItem({ ...item });
+    const packSize = resolvePackSize(item.type, item.packSize || 1);
+    const packMrp =
+      item.packMrp !== undefined && item.packMrp !== null && item.packMrp !== ""
+        ? item.packMrp
+        : (item.mrp ? Number((parseFloat(item.mrp) * packSize).toFixed(2)) : "");
+    const gstRate = item.gstRate !== undefined && item.gstRate !== null ? (parseFloat(item.gstRate) || 0) : DEFAULT_GST_RATE;
+    const packBuyIncl =
+      item.packBuyPrice !== undefined && item.packBuyPrice !== null && item.packBuyPrice !== ""
+        ? parseFloat(item.packBuyPrice) || 0
+        : (parseFloat(item.buyPrice) || 0) * packSize;
+    const baseBuyPrice =
+      packBuyIncl > 0
+        ? Number((packBuyIncl / (1 + gstRate / 100)).toFixed(2))
+        : "";
+    const autoUnit = packMrp
+      ? calcUnitPrice(packMrp, packSize)
+      : (parseFloat(item.mrp) || 0);
+    const existingSell = parseFloat(item.sellPrice) || autoUnit || "";
+    const isCustomSell =
+      existingSell !== "" && autoUnit > 0 && Math.abs(parseFloat(existingSell) - autoUnit) > 0.01;
+    const qty = parseInt(item.quantity, 10) || 0;
+
+    setEditingItem({
+      ...item,
+      packSize,
+      baseBuyPrice,
+      packMrp,
+      gstRate,
+      sellPrice: existingSell,
+      sellPriceManual: isCustomSell,
+      packsCount: isPackableForm(item.type, packSize) && packSize > 0 ? Math.floor(qty / packSize) : "",
+    });
     setShowEditModal(true);
   };
 
   const handleEditChange = (field, value) => {
     setEditingItem(prev => {
       const updated = { ...prev, [field]: value };
+      const allowAutoSell = isAutoMatchedSell(prev);
+
+      if (field === "type") {
+        if (isPackableForm(value, updated.packSize)) {
+          const nextPack = parseInt(updated.packSize, 10) > 1 ? parseInt(updated.packSize, 10) : 10;
+          updated.packSize = nextPack;
+          const qtyNum = parseInt(updated.quantity, 10) || 0;
+          updated.packsCount = Math.floor(qtyNum / nextPack);
+        } else {
+          updated.packSize = 1;
+          updated.packsCount = "";
+        }
+      } else if (field === "packSize") {
+        const nextPack = Math.max(1, parseInt(value, 10) || 1);
+        if (updated.packsCount !== "" && updated.packsCount !== undefined) {
+          updated.quantity = (parseInt(updated.packsCount, 10) || 0) * nextPack;
+        }
+      } else if (field === "sellPrice") {
+        updated.sellPriceManual = value !== "" && value !== null;
+      } else if (field === "packsCount") {
+        const pack = resolvePackSize(updated.type, updated.packSize || 1);
+        const packs = parseInt(value, 10);
+        updated.quantity = Number.isFinite(packs) && packs >= 0 ? packs * pack : 0;
+      }
+
+      if (["type", "packSize", "packMrp"].includes(field)) {
+        const pack = resolvePackSize(updated.type, updated.packSize || 1);
+        const hasPackMrpVal = updated.packMrp !== undefined && updated.packMrp !== null && updated.packMrp !== "";
+        const unitVal = hasPackMrpVal ? calcUnitPrice(updated.packMrp, pack) : "";
+        if (hasPackMrpVal || field === "packMrp") {
+          updated.mrp = unitVal;
+          if (allowAutoSell) {
+            updated.sellPrice = unitVal;
+            updated.sellPriceManual = false;
+          }
+        }
+      }
+
       return calculateAmount(updated, true);
     });
   };
@@ -407,24 +511,53 @@ export default function ItemsPage() {
     setSaving(true);
     try {
       // Prepare the data for API - ensure all fields are properly formatted
-      const mrpValue =
-        editingItem.mrp !== undefined && editingItem.mrp !== null && editingItem.mrp !== ""
-          ? parseFloat(editingItem.mrp)
+      const packSize = resolvePackSize(editingItem.type, editingItem.packSize || 1);
+      const packMrpValue =
+        editingItem.packMrp !== undefined && editingItem.packMrp !== null && editingItem.packMrp !== ""
+          ? parseFloat(editingItem.packMrp)
           : null;
+      const gstRate = parseFloat(editingItem.gstRate) || 0;
+      const baseBuyVal =
+        editingItem.baseBuyPrice !== undefined && editingItem.baseBuyPrice !== null && editingItem.baseBuyPrice !== ""
+          ? parseFloat(editingItem.baseBuyPrice)
+          : null;
+      const packWithGst = baseBuyVal !== null
+        ? calcBuyWithGst(baseBuyVal, gstRate)
+        : (parseFloat(editingItem.packBuyPrice) || 0);
+      const mrpValue =
+        packMrpValue !== null
+          ? calcUnitPrice(packMrpValue, packSize)
+          : (editingItem.mrp !== undefined && editingItem.mrp !== null && editingItem.mrp !== ""
+              ? parseFloat(editingItem.mrp)
+              : null);
+      const unitBuyWithGst = packWithGst > 0 ? calcUnitPrice(packWithGst, packSize) : (parseFloat(editingItem.buyPrice) || 0);
+      const parsedSell =
+        editingItem.sellPrice !== undefined && editingItem.sellPrice !== null && editingItem.sellPrice !== ""
+          ? parseFloat(editingItem.sellPrice)
+          : null;
+      const sellPriceValue =
+        parsedSell !== null && Number.isFinite(parsedSell) && parsedSell > 0
+          ? parsedSell
+          : (mrpValue !== null ? mrpValue : 0);
+
       const productData = {
         name: editingItem.name.trim(),
         batchNo: editingItem.batchNo?.trim() || "",
         expiryDate: editingItem.expiryDate?.trim() || "",
         manufacturer: editingItem.manufacturer?.trim() || "",
         hsnCode: editingItem.hsnCode?.trim() || "",
-        gstRate: parseFloat(editingItem.gstRate) || 0,
+        gstRate,
         category: editingItem.category?.trim() || "",
         composition: editingItem.composition?.trim() || "",
         model: editingItem.model?.trim() || "",
         type: editingItem.type?.trim() || "",
         watts: editingItem.watts?.toString() || "",
-        buyPrice: parseFloat(editingItem.buyPrice) || 0,
-        sellPrice: mrpValue !== null ? mrpValue : (parseFloat(editingItem.sellPrice) || 0),
+        packSize,
+        packMrp: packMrpValue,
+        packBuyBase: baseBuyVal !== null && baseBuyVal > 0 ? baseBuyVal : undefined,
+        packBuyPrice: packWithGst,
+        buyPrice: unitBuyWithGst,
+        sellPrice: sellPriceValue,
         mrp: mrpValue,
         quantity: parseInt(editingItem.quantity, 10) || 0,
         isPrescriptionRequired: Boolean(editingItem.isPrescriptionRequired),
@@ -484,11 +617,18 @@ export default function ItemsPage() {
       model: "",
       type: "",
       watts: "",
+      packSize: 1,
+      baseBuyPrice: "",
+      packMrp: "",
       mrp: "",
+      sellPrice: "",
+      sellPriceManual: false,
+      gstRate: DEFAULT_GST_RATE,
+      packsCount: "",
       quantity: "",
       supplierId: "",
       isNew: true,
-    });
+    }, true);
 
     console.log('Creating new item:', newItem);
     setEditingItem(newItem);
@@ -547,11 +687,13 @@ export default function ItemsPage() {
         'Supplier': item.supplierName || '',
         'Model': item.model || '',
         'Type': item.type || '',
-        'Warranty': item.watts || '',
-        'Buy Price': item.buyPrice || 0,
-        'Sell Price': item.sellPrice || 0,
-        'Quantity': item.quantity || 0,
-        'Amount': (item.sellPrice * item.quantity).toFixed(2) || '0.00'
+        'Pack Size': item.packSize || 1,
+        'GST (%)': item.gstRate || 0,
+        'Buy Price (Unit)': item.buyPrice || 0,
+        'MRP': item.packMrp || item.mrp || item.sellPrice || 0,
+        'Unit MRP': item.mrp || item.sellPrice || 0,
+        'Quantity (Units)': item.quantity || 0,
+        'Amount': ((item.mrp || item.sellPrice || 0) * (item.quantity || 0)).toFixed(2)
       }));
 
       const worksheet = XLSX.utils.json_to_sheet(exportData);
@@ -918,6 +1060,12 @@ export default function ItemsPage() {
                   <span style={cardStyles.itemCardValue}>{item.type || '-'}</span>
                 </div>
                 <div style={cardStyles.itemCardField}>
+                  <span style={cardStyles.itemCardLabel}>Package</span>
+                  <span style={{ ...cardStyles.itemCardValue, color: isPackableForm(item.type, item.packSize) ? '#60a5fa' : '#34d399', fontWeight: '600' }}>
+                    {isPackableForm(item.type, item.packSize) ? `1×${item.packSize || 1}'s` : 'Unit (1)'}
+                  </span>
+                </div>
+                <div style={cardStyles.itemCardField}>
                   <span style={cardStyles.itemCardLabel}>Batch No</span>
                   <span style={cardStyles.itemCardValue}>{item.batchNo || '-'}</span>
                 </div>
@@ -938,7 +1086,7 @@ export default function ItemsPage() {
                     color: expiry.color,
                     fontWeight: expiry.weight || 'normal',
                   }}>
-                    {item.expiryDate || '-'} {expiry.label}
+                    {formatExpiryMonthYear(item.expiryDate) || '-'} {expiry.label}
                   </span>
                 </div>
                 <div style={cardStyles.itemCardField}>
@@ -955,9 +1103,12 @@ export default function ItemsPage() {
 
               <div style={cardStyles.itemCardFooter}>
                 <div style={cardStyles.itemCardPriceBlock}>
-                  <span style={cardStyles.itemCardLabel}>MRP</span>
-                  <span style={{ fontSize: '14px', color: item.mrp ? '#10b981' : '#64748b', fontWeight: item.mrp ? '600' : 'normal' }}>
-                    {item.mrp ? `₹${parseFloat(item.mrp).toFixed(2)}` : '-'}
+                  <span style={cardStyles.itemCardLabel}>
+                    Buy: ₹{parseFloat(item.packBuyPrice || item.buyPrice || 0).toFixed(2)} | MRP: ₹{parseFloat(item.packMrp || item.mrp || 0).toFixed(2)}
+                  </span>
+                  <span style={{ fontSize: '14px', color: '#10b981', fontWeight: '600' }}>
+                    Sell: ₹{parseFloat(item.sellPrice || item.mrp || 0).toFixed(2)}
+                    {Number(item.packSize || 1) > 1 ? ' /unit' : ''}
                   </span>
                 </div>
                 <div style={{ ...cardStyles.itemCardPriceBlock, alignItems: 'flex-end' }}>
@@ -1558,12 +1709,18 @@ export default function ItemsPage() {
                 />
               </div>
               <div style={modalStyles.formGroup}>
-                <label style={modalStyles.label}>Expiry Date *</label>
+                <label style={modalStyles.label}>Expiry Date (MM/YYYY) *</label>
                 <input
                   style={modalStyles.input}
-                  type="date"
-                  value={editingItem.expiryDate || ""}
-                  onChange={(e) => handleEditChange("expiryDate", e.target.value)}
+                  type="text"
+                  maxLength={7}
+                  placeholder="MM/YYYY"
+                  value={
+                    /^\d{4}-\d{2}/.test(editingItem.expiryDate || "")
+                      ? formatExpiryMonthYear(editingItem.expiryDate)
+                      : (editingItem.expiryDate || "")
+                  }
+                  onChange={(e) => handleEditChange("expiryDate", sanitizeExpiryMonthYearInput(e.target.value))}
                 />
               </div>
             </div>
@@ -1586,15 +1743,67 @@ export default function ItemsPage() {
                   onChange={(e) => handleEditChange("type", e.target.value)}
                 >
                   <option value="">Select Form</option>
-                  <option value="Tablet">Tablet</option>
-                  <option value="Capsule">Capsule</option>
-                  <option value="Syrup">Syrup</option>
-                  <option value="Injection">Injection</option>
-                  <option value="Cream">Cream</option>
-                  <option value="Drops">Drops</option>
+                  {MEDICINE_FORMS.map((form) => (
+                    <option key={form} value={form}>{form}</option>
+                  ))}
+                  {editingItem.type && !MEDICINE_FORMS.includes(editingItem.type) && (
+                    <option value={editingItem.type}>{editingItem.type}</option>
+                  )}
                 </select>
               </div>
             </div>
+
+            {isPackableForm(editingItem.type, editingItem.packSize) ? (
+              <div style={{
+                backgroundColor: '#111827',
+                border: '1px solid #1d4ed8',
+                borderRadius: '6px',
+                padding: '12px',
+                marginBottom: '15px'
+              }}>
+                <div style={{ fontSize: '12px', fontWeight: '600', color: '#60a5fa', marginBottom: '10px' }}>
+                  📦 Package Configuration (1 × {editingItem.packSize ?? 1}&apos;s pack)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px' }}>
+                  <div style={{ ...modalStyles.formGroup, marginBottom: 0 }}>
+                    <label style={modalStyles.label}>Units per Package (n per strip/pack) *</label>
+                    <input
+                      style={modalStyles.input}
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={editingItem.packSize ?? ""}
+                      onChange={(e) => handleEditChange("packSize", e.target.value)}
+                      placeholder="e.g. 10"
+                    />
+                  </div>
+                  <div style={{ ...modalStyles.formGroup, marginBottom: 0 }}>
+                    <label style={modalStyles.label}>No. of Packs (auto-calculates Total Units)</label>
+                    <input
+                      style={modalStyles.input}
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={editingItem.packsCount ?? ""}
+                      onChange={(e) => handleEditChange("packsCount", e.target.value)}
+                      placeholder="e.g. 1"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : editingItem.type ? (
+              <div style={{
+                backgroundColor: 'rgba(16, 185, 129, 0.08)',
+                border: '1px solid #059669',
+                borderRadius: '6px',
+                padding: '8px 12px',
+                marginBottom: '15px',
+                fontSize: '12px',
+                color: '#34d399'
+              }}>
+                ✓ Single unit item ({editingItem.type}) — no tablet/strip packaging measurement needed.
+              </div>
+            ) : null}
 
             <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px' }}>
               <div style={modalStyles.formGroup}>
@@ -1645,29 +1854,125 @@ export default function ItemsPage() {
               />
             </div>
 
-            <div style={modalStyles.formGroup}>
-              <label style={modalStyles.label}>MRP - Maximum Retail Price (₹)</label>
-              <input
-                style={modalStyles.input}
-                type="number"
-                min="0"
-                step="0.01"
-                value={editingItem.mrp !== null && editingItem.mrp !== undefined
-                  && editingItem.mrp !== 0 && editingItem.mrp !== "0"
-                  ? editingItem.mrp : ""}
-                onChange={(e) => handleEditChange("mrp", e.target.value)}
-                placeholder="0.00 (printed on invoice)"
-              />
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px' }}>
+              <div style={modalStyles.formGroup}>
+                <label style={modalStyles.label}>
+                  {isPackableForm(editingItem.type, editingItem.packSize)
+                    ? `Buy Price - Pack (₹ for ${editingItem.packSize || 1} units)`
+                    : 'Buy Price (₹)'}
+                </label>
+                <input
+                  style={modalStyles.input}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editingItem.baseBuyPrice ?? ""}
+                  onChange={(e) => handleEditChange("baseBuyPrice", e.target.value)}
+                  placeholder="0.00 (supplier rate)"
+                />
+              </div>
+
+              <div style={modalStyles.formGroup}>
+                <label style={modalStyles.label}>GST (%) — added to Buy Price</label>
+                <select
+                  style={modalStyles.input}
+                  value={Number(editingItem.gstRate || 0)}
+                  onChange={(e) => handleEditChange("gstRate", e.target.value)}
+                >
+                  {GST_RATES.map((g) => (
+                    <option key={g.value} value={g.value}>{g.label}</option>
+                  ))}
+                  {editingItem.gstRate && !GST_RATES.some((g) => g.value === Number(editingItem.gstRate)) && (
+                    <option value={editingItem.gstRate}>+{editingItem.gstRate}% GST</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            {parseFloat(editingItem.baseBuyPrice) > 0 && (
+              <div style={{
+                backgroundColor: '#111827',
+                border: '1px solid #374151',
+                borderRadius: '6px',
+                padding: '8px 12px',
+                marginBottom: '15px',
+                fontSize: '12px',
+                color: '#cbd5e1',
+                display: 'flex',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}>
+                <span>
+                  Buy Price + {Number(editingItem.gstRate || 0)}% GST:{' '}
+                  <strong style={{ color: '#38bdf8' }}>
+                    ₹{calcBuyWithGst(editingItem.baseBuyPrice, editingItem.gstRate).toFixed(2)}
+                  </strong>
+                </span>
+                {isPackableForm(editingItem.type, editingItem.packSize) && (
+                  <span>
+                    Per Unit Buy (incl. GST):{' '}
+                    <strong style={{ color: '#94a3b8' }}>
+                      ₹{calcUnitPrice(calcBuyWithGst(editingItem.baseBuyPrice, editingItem.gstRate), editingItem.packSize).toFixed(2)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px' }}>
+              <div style={modalStyles.formGroup}>
+                <label style={modalStyles.label}>
+                  {isPackableForm(editingItem.type, editingItem.packSize)
+                    ? `MRP - Whole Strip/Pack (₹ for ${editingItem.packSize || 1} units)`
+                    : 'MRP (₹)'}
+                </label>
+                <input
+                  style={modalStyles.input}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editingItem.packMrp ?? ""}
+                  onChange={(e) => handleEditChange("packMrp", e.target.value)}
+                  placeholder="0.00 (printed on package)"
+                />
+                {isPackableForm(editingItem.type, editingItem.packSize) && parseFloat(editingItem.packMrp) > 0 && (
+                  <div style={{ fontSize: '11px', color: '#10b981', marginTop: '4px' }}>
+                    Per Tablet MRP: ₹{calcUnitPrice(editingItem.packMrp, editingItem.packSize).toFixed(2)}
+                  </div>
+                )}
+              </div>
+
+              <div style={modalStyles.formGroup}>
+                <label style={modalStyles.label}>
+                  {isPackableForm(editingItem.type, editingItem.packSize)
+                    ? 'Sell Price (₹ per Tablet / Unit)'
+                    : 'Sell Price (₹ per Unit)'}
+                </label>
+                <input
+                  style={modalStyles.input}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editingItem.sellPrice ?? ""}
+                  onChange={(e) => handleEditChange("sellPrice", e.target.value)}
+                  placeholder="Auto from MRP ÷ Pack size"
+                />
+              </div>
             </div>
 
             <div style={modalStyles.formGroup}>
-              <label style={modalStyles.label}>Quantity</label>
+              <label style={modalStyles.label}>
+                {isPackableForm(editingItem.type, editingItem.packSize)
+                  ? 'Total Stock Quantity (Individual Tablets / Units)'
+                  : 'Quantity'}
+              </label>
               <input
                 style={modalStyles.input}
                 type="number"
                 min="0"
                 step="1"
-                value={editingItem.quantity || ""}
+                value={editingItem.quantity ?? ""}
                 onChange={(e) => handleEditChange("quantity", e.target.value)}
                 placeholder="0"
               />
@@ -2037,10 +2342,13 @@ export default function ItemsPage() {
                 <th style={styles.th}>Supplier</th>
                 <th style={styles.th}>Strength</th>
                 <th style={styles.th}>Form</th>
+                <th style={styles.th}>Package</th>
                 <th style={styles.th}>Batch No</th>
                 <th style={styles.th}>Expiry</th>
                 <th style={styles.th}>Manufacturer</th>
-                <th style={{ ...styles.th, color: '#10b981' }}>MRP (₹)</th>
+                <th style={{ ...styles.th, color: '#93c5fd' }}>Buy Price (₹)</th>
+                <th style={{ ...styles.th, color: '#38bdf8' }}>MRP (₹)</th>
+                <th style={{ ...styles.th, color: '#10b981' }}>Sell Price (₹)</th>
                 <th style={styles.th}>Qty</th>
                 <th style={styles.th}>Total (₹)</th>
                 <th style={styles.th}>Actions</th>
@@ -2050,7 +2358,7 @@ export default function ItemsPage() {
             <tbody>
               {currentItems.length === 0 ? (
                 <tr>
-                  <td colSpan="12" style={styles.emptyState}>
+                  <td colSpan="15" style={styles.emptyState}>
                     {search ? "No products match your search on this page" : "No products found. Click 'Add New' to get started."}
                   </td>
                 </tr>
@@ -2097,6 +2405,33 @@ export default function ItemsPage() {
                       </span>
                     </td>
 
+                    <td style={styles.td}>
+                      {isPackableForm(item.type, item.packSize) ? (
+                        <span style={{
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          backgroundColor: 'rgba(37, 99, 235, 0.18)',
+                          color: '#60a5fa',
+                          fontSize: isMobile ? '10px' : '12px',
+                          fontWeight: '600',
+                          whiteSpace: 'nowrap'
+                        }}>
+                          1×{item.packSize || 1}&apos;s
+                        </span>
+                      ) : (
+                        <span style={{
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                          color: '#34d399',
+                          fontSize: isMobile ? '10px' : '11px',
+                          whiteSpace: 'nowrap'
+                        }}>
+                          Unit (1)
+                        </span>
+                      )}
+                    </td>
+
                     <td style={styles.td}>{item.batchNo || '-'}</td>
 
                     <td style={styles.td}>
@@ -2105,18 +2440,56 @@ export default function ItemsPage() {
                         fontWeight: getExpiryStatus(item.expiryDate).weight || 'normal',
                         fontSize: isMobile ? '11px' : 'inherit'
                       }}>
-                        {item.expiryDate || '-'} {getExpiryStatus(item.expiryDate).label}
+                        {formatExpiryMonthYear(item.expiryDate) || '-'} {getExpiryStatus(item.expiryDate).label}
                       </span>
                     </td>
 
                     <td style={styles.td}>{item.manufacturer || '-'}</td>
 
-                    <td style={{ ...styles.td, color: item.mrp ? '#10b981' : '#64748b', fontWeight: item.mrp ? '600' : 'normal' }}>
-                      {item.mrp ? `₹${parseFloat(item.mrp).toFixed(2)}` : '-'}
+                    <td style={{ ...styles.td, color: '#93c5fd', fontWeight: '600' }}>
+                      {(() => {
+                        const packSizeVal = Math.max(1, Number(item.packSize || 1));
+                        const packBuyVal = item.packBuyPrice ? parseFloat(item.packBuyPrice) : (parseFloat(item.buyPrice || 0) * packSizeVal);
+                        const gstVal = Number(item.gstRate || 0);
+                        const baseBuyVal = gstVal > 0 && packBuyVal > 0 ? packBuyVal / (1 + gstVal / 100) : packBuyVal;
+                        return packBuyVal > 0 ? (
+                          <>
+                            ₹{packBuyVal.toFixed(2)}
+                            {gstVal > 0 && (
+                              <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 'normal' }}>
+                                Buy ₹{baseBuyVal.toFixed(2)} + {gstVal}% GST
+                              </div>
+                            )}
+                          </>
+                        ) : '-';
+                      })()}
+                    </td>
+
+                    <td style={{ ...styles.td, color: item.packMrp ? '#38bdf8' : '#64748b', fontWeight: item.packMrp ? '600' : 'normal' }}>
+                      {item.packMrp ? `₹${parseFloat(item.packMrp).toFixed(2)}` : '-'}
+                      {Number(item.packSize || 1) > 1 && item.mrp ? (
+                        <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 'normal' }}>
+                          1 unit: ₹{parseFloat(item.mrp).toFixed(2)}
+                        </div>
+                      ) : null}
+                    </td>
+
+                    <td style={{ ...styles.td, color: (item.sellPrice || item.mrp) ? '#10b981' : '#64748b', fontWeight: '600' }}>
+                      {(item.sellPrice || item.mrp) ? `₹${parseFloat(item.sellPrice || item.mrp).toFixed(2)}` : '-'}
+                      {Number(item.packSize || 1) > 1 && (
+                        <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 'normal' }}>
+                          per unit
+                        </div>
+                      )}
                     </td>
 
                     <td style={{ ...styles.td, fontWeight: '600', color: item.quantity <= 10 ? '#ef4444' : '#10b981' }}>
                       {item.quantity || 0}
+                      {Number(item.packSize || 1) > 1 && (
+                        <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 'normal' }}>
+                          ({Math.floor((item.quantity || 0) / item.packSize)} pk{((item.quantity || 0) % item.packSize) > 0 ? ` + ${(item.quantity || 0) % item.packSize}` : ''})
+                        </div>
+                      )}
                     </td>
 
                     <td style={styles.td}>₹{parseFloat(item.amount || 0).toFixed(2)}</td>

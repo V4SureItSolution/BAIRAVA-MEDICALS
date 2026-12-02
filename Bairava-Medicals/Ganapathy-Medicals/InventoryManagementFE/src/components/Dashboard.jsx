@@ -14,6 +14,7 @@ import {
 } from "react-icons/fa";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
+import { parseExpiryDate, formatExpiryMonthYear } from "../utils/medicinePackaging";
 
 const API_BASE_URL = "http://localhost:5000";
 
@@ -101,7 +102,8 @@ const Dashboard = () => {
 
       allProducts.forEach(product => {
         if (!product.expiry_date) return;
-        const expiryDate = new Date(product.expiry_date);
+        const expiryDate = parseExpiryDate(product.expiry_date);
+        if (!expiryDate) return;
         if (expiryDate < today) {
           expired.push(product);
         } else if (expiryDate < nextMonth) {
@@ -953,7 +955,8 @@ const Dashboard = () => {
               </thead>
               <tbody>
                 {[...stats.expiryAlerts.expired, ...stats.expiryAlerts.expiringSoon].slice(0, 5).map((product) => {
-                  const isExpired = new Date(product.expiry_date) < new Date();
+                  const parsedExp = parseExpiryDate(product.expiry_date);
+                  const isExpired = parsedExp ? parsedExp < new Date() : false;
                   return (
                     <tr key={product.id} className="data-row">
                       <td style={styles.td} data-label="Medicine">
@@ -961,7 +964,7 @@ const Dashboard = () => {
                         <div style={{ fontSize: '11px', color: '#94a3b8' }}>{product.model}</div>
                       </td>
                       <td style={styles.td} data-label="Batch">{product.batch_no || '-'}</td>
-                      <td style={styles.td} data-label="Expiry Date">{product.expiry_date}</td>
+                      <td style={styles.td} data-label="Expiry Date">{formatExpiryMonthYear(product.expiry_date) || '-'}</td>
                       <td style={styles.td} data-label="Status">
                         <span
                           style={{

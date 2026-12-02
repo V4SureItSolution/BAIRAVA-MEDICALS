@@ -3,7 +3,8 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
+import { STORE_PHONE, normalizeStorePhone } from '../utils/medicinePackaging';
 import { 
   Search, 
   Eye, 
@@ -56,7 +57,7 @@ const Warranty = () => {
     name: "BAIRAVA MEDICALS",
     address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur",
     city: "Chennai 600011",
-    phone: "98401 50118",
+    phone: STORE_PHONE,
     email: "",
     gst: "",
     logo: null,
@@ -142,7 +143,7 @@ const Warranty = () => {
         name: company.name || "Avva Inventory",
         address: company.address || "",
         city: company.city || "",
-        phone: company.phone || "",
+        phone: company.phone ? normalizeStorePhone(company.phone) : STORE_PHONE,
         email: company.email || "",
         gst: company.gst_number || company.gst || "",
         logo: company.logo || null,
@@ -304,7 +305,7 @@ const Warranty = () => {
       doc.text(`Total Products: ${summary.total}`, 14, 65);
       doc.text(`Active Warranties: ${summary.active}`, 14, 72);
       doc.text(`Expired Warranties: ${summary.expired}`, 14, 79);
-      doc.text(`Total Value: ${formatCurrency(summary.totalValue)}`, 14, 86);
+      doc.text(`Total Value: ${String(formatCurrency(summary.totalValue)).replace(/₹/g, 'Rs. ')}`, 14, 86);
       
       // Products table
       const tableColumn = [
@@ -330,7 +331,7 @@ const Warranty = () => {
         ];
       });
       
-      doc.autoTable({
+      autoTable(doc, {
         head: [tableColumn],
         body: tableRows,
         startY: 95,

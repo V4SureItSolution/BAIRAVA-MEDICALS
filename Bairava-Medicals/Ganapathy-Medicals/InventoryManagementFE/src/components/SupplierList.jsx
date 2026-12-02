@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 // Configure axios instance with full backend URL
 const api = axios.create({
@@ -234,69 +236,42 @@ const SupplierDuplicatePage = () => {
 
   // Export to PDF
   const exportToPDF = () => {
-    const printWindow = window.open('', '_blank');
+    try {
+      const doc = new jsPDF({ orientation: 'landscape' });
 
-    let htmlContent = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Supplier List Report</title>
-        <style>
-          body { font-family: Arial, sans-serif; margin: 20px; background-color: #0f172a; color: #e2e8f0; }
-          h1 { color: #4f46e5; }
-          table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-          th { background-color: #2563eb; color: white; padding: 10px; text-align: left; }
-          td { padding: 8px; border-bottom: 1px solid #334155; }
-          tr:nth-child(even) { background-color: #1e293b; }
-          .header { display: flex; justify-content: space-between; margin-bottom: 20px; }
-          .date { color: #94a3b8; }
-        </style>
-      </head>
-      <body>
-        <div class="header">
-          <h1>Supplier List Report</h1>
-          <div class="date">Generated: ${new Date().toLocaleDateString()}</div>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Name</th>
-              <th>Company</th>
-              <th>GSTIN</th>
-              <th>Discount</th>
-              <th>Address</th>
-              <th>Phone</th>
-            </tr>
-          </thead>
-          <tbody>
-    `;
+      doc.setFontSize(18);
+      doc.setTextColor(79, 70, 229);
+      doc.text('Supplier List Report', 14, 20);
 
-    filteredGroups.forEach(group => {
-      htmlContent += `
-        <tr>
-          <td>${group.supplier_code || ''}</td>
-          <td>${group.name || ''}</td>
-          <td>${group.company || ''}</td>
-          <td>${group.gstin || ''}</td>
-          <td>${group.discount ? group.discount + '%' : '0%'}</td>
-          <td>${group.address || ''}</td>
-          <td>${group.phone || ''}</td>
-        </tr>
-      `;
-    });
+      doc.setFontSize(10);
+      doc.setTextColor(100, 100, 100);
+      doc.text(`Generated: ${new Date().toLocaleString()}   |   Total Suppliers: ${filteredGroups.length}`, 14, 28);
 
-    htmlContent += `
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
+      const tableColumn = ['Code', 'Name', 'Company', 'GSTIN', 'Discount', 'Address', 'Phone'];
+      const tableRows = filteredGroups.map(group => [
+        group.supplier_code || '-',
+        group.name || '',
+        group.company || '',
+        group.gstin || '-',
+        group.discount ? `${group.discount}%` : '0%',
+        group.address || '-',
+        group.phone || '-'
+      ]);
 
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.print();
+      autoTable(doc, {
+        head: [tableColumn],
+        body: tableRows,
+        startY: 35,
+        styles: { fontSize: 9, cellPadding: 3 },
+        headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255] },
+        alternateRowStyles: { fillColor: [240, 240, 240] },
+      });
+
+      const date = new Date().toISOString().split('T')[0];
+      doc.save(`Supplier_List_${date}.pdf`);
+    } catch (err) {
+      console.error('Supplier PDF export error:', err);
+    }
   };
 
   // Pagination logic

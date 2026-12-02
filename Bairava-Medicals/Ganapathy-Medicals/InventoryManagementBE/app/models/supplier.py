@@ -73,6 +73,12 @@ class Item(db.Model):
     batch_no = db.Column(db.String(100), nullable=True)
     expiry_date = db.Column(db.String(50), nullable=True)
     hsn_code = db.Column(db.String(50), nullable=True)
+    manufacturer = db.Column(db.String(100), nullable=True)
+    composition = db.Column(db.Text, nullable=True)
+    is_prescription_required = db.Column(db.Boolean, default=False)
+    pack_size = db.Column(db.Integer, default=1)
+    gst_rate = db.Column(db.Float, default=0.0)
+    pack_mrp = db.Column(db.Float, default=0.0)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -94,6 +100,16 @@ class Item(db.Model):
             'batch_no': self.batch_no or '',
             'expiry_date': self.expiry_date or '',
             'hsn_code': self.hsn_code or '',
+            'manufacturer': self.manufacturer or '',
+            'composition': self.composition or '',
+            'is_prescription_required': bool(self.is_prescription_required),
+            'isPrescriptionRequired': bool(self.is_prescription_required),
+            'pack_size': int(self.pack_size or 1),
+            'packSize': int(self.pack_size or 1),
+            'gst_rate': float(self.gst_rate or 0.0),
+            'gstRate': float(self.gst_rate or 0.0),
+            'pack_mrp': float(self.pack_mrp or 0.0),
+            'packMrp': float(self.pack_mrp or 0.0),
             'supplier_id': self.supplier_id,
             'supplier_name': (self.supplier.company or self.supplier.name) if self.supplier else None,
             'product_id': self.product_id,

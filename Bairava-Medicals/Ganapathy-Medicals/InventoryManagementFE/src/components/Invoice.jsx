@@ -44,7 +44,7 @@ const InvoicePage = () => {
   const companyDetails = {
     name: "BAIRAVA MEDICALS",
     address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur Chennai 600011",
-    phone: "98657 09626",
+    phone: "+91 63745 99607",
     email: "hiprintsolutions@gmail.com",
     gstin: "33ABCDE1234F1Z5"
   };
@@ -472,7 +472,7 @@ const InvoicePage = () => {
         mrp: product.mrp || product.sellPrice || product.price || 0,
         quantity: 1,
         hsnCode: product.hsnCode || "",
-        gst: product.gst || 0
+        gst: product.gst ?? product.gstRate ?? 5
       }]);
       setSuccess(`${product.name} added to invoice`);
     }
@@ -842,7 +842,7 @@ const InvoicePage = () => {
             <img src="/avva-logo.jpeg" alt="Avva Inventory Logo" style="max-width: 150px; margin-bottom: 10px;">
             <div class="company-name">BAIRAVA MEDICALS</div>
             <div class="company-details">no 175/1(32/1) ,melpatti ponnappan salai , Perambur Chennai 600011</div>
-            <div class="company-details">Phone: 98657 09626 | Email: hiprintsolutions@gmail.com | GST: 33ABCDE1234F1Z5</div>
+            <div class="company-details">Phone: +91 63745 99607 | Email: hiprintsolutions@gmail.com | GST: 33ABCDE1234F1Z5</div>
           </div>
           
           <div class="document-title">TAX INVOICE</div>

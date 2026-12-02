@@ -2,6 +2,51 @@ from app import db
 from datetime import datetime
 from typing import Any, TYPE_CHECKING
 
+NON_PACKABLE_FORMS = {
+    "syrup",
+    "ointment",
+    "gel",
+    "cream",
+    "vial",
+    "soap",
+    "spray",
+    "injection",
+    "drops",
+    "lotion",
+    "powder",
+    "solution",
+    "suspension",
+    "inhaler",
+    "other",
+    "others",
+}
+
+PACKABLE_FORMS = {"tablet", "capsule"}
+
+
+def is_packable_form(form_type, pack_size=1):
+    norm = (form_type or "").strip().lower()
+    if norm in NON_PACKABLE_FORMS:
+        return False
+    if norm in PACKABLE_FORMS:
+        return True
+    try:
+        return int(float(pack_size or 1)) > 1
+    except (TypeError, ValueError):
+        return False
+
+
+def resolve_pack_size(form_type, pack_size=1):
+    norm = (form_type or "").strip().lower()
+    if norm in NON_PACKABLE_FORMS:
+        return 1
+    try:
+        val = int(float(pack_size or 1))
+    except (TypeError, ValueError):
+        val = 1
+    return max(1, val)
+
+
 class Product(db.Model):
     __tablename__ = "products"
 
@@ -25,7 +70,10 @@ class Product(db.Model):
 
     buy_price = db.Column(db.Float, nullable=False)
     sell_price = db.Column(db.Float, nullable=False)
-    mrp = db.Column(db.Float, nullable=True)  # Maximum Retail Price
+    mrp = db.Column(db.Float, nullable=True)  # Per-unit (e.g. per tablet) Maximum Retail Price
+    pack_size = db.Column(db.Integer, default=1)  # Units per pack/strip (1 for syrup, ointment, etc.)
+    pack_mrp = db.Column(db.Float, nullable=True)  # Whole package/strip MRP
+    pack_buy_price = db.Column(db.Float, nullable=True)  # Whole package buy price (incl. GST)
     quantity = db.Column(db.Integer, nullable=False)
     
     # Medical specific fields
@@ -45,6 +93,25 @@ class Product(db.Model):
     supplier = db.relationship('Supplier', backref=db.backref('products', lazy=True))
 
     def calculate_values(self):
+        pack = resolve_pack_size(self.type, self.pack_size)
+        self.pack_size = pack
+
+        if self.pack_mrp is not None and float(self.pack_mrp) > 0:
+            unit_mrp = round(float(self.pack_mrp) / pack, 2)
+            self.mrp = unit_mrp
+            if self.sell_price is None or float(self.sell_price) <= 0:
+                self.sell_price = unit_mrp
+        elif self.mrp is not None and float(self.mrp) > 0:
+            self.pack_mrp = round(float(self.mrp) * pack, 2)
+            if not self.sell_price or float(self.sell_price) <= 0:
+                self.sell_price = float(self.mrp)
+        elif self.sell_price is not None and float(self.sell_price) > 0:
+            self.pack_mrp = round(float(self.sell_price) * pack, 2)
+
+        if self.pack_buy_price is not None and float(self.pack_buy_price) > 0:
+            if not self.buy_price or float(self.buy_price) <= 0:
+                self.buy_price = round(float(self.pack_buy_price) / pack, 2)
+
         sell = float(self.sell_price or 0)
         buy = float(self.buy_price or 0)
         if buy > 0:
@@ -54,7 +121,7 @@ class Product(db.Model):
         else:
             self.profit_percent = 0
 
-        price_for_amount = float(self.mrp) if (self.mrp is not None and float(self.mrp) > 0) else sell
+        price_for_amount = sell if sell > 0 else float(self.mrp or 0)
         self.amount = round(price_for_amount * int(self.quantity or 0), 2)
 
     def to_dict(self):
@@ -83,6 +150,17 @@ class Product(db.Model):
         if not primary_supplier_name and linked_suppliers:
             primary_supplier_name = linked_suppliers[0]["company"] or linked_suppliers[0]["name"]
 
+        pack = resolve_pack_size(self.type, self.pack_size)
+        resolved_pack_mrp = self.pack_mrp
+        if resolved_pack_mrp is None:
+            unit_val = self.mrp if self.mrp is not None else self.sell_price
+            if unit_val is not None:
+                resolved_pack_mrp = round(float(unit_val) * pack, 2)
+
+        resolved_pack_buy = self.pack_buy_price
+        if resolved_pack_buy is None:
+            resolved_pack_buy = round(float(self.buy_price or 0) * pack, 2)
+
         return {
             "id": self.id,
             "name": self.name,
@@ -98,6 +176,13 @@ class Product(db.Model):
             "buyPrice": self.buy_price,
             "sellPrice": self.sell_price,
             "mrp": self.mrp,
+            "packSize": pack,
+            "pack_size": pack,
+            "packMrp": resolved_pack_mrp,
+            "pack_mrp": resolved_pack_mrp,
+            "packBuyPrice": resolved_pack_buy,
+            "pack_buy_price": resolved_pack_buy,
+            "isPackable": is_packable_form(self.type, pack),
             "quantity": self.quantity,
             "rackNo": self.rack_no,
             "shelfNo": self.shelf_no,

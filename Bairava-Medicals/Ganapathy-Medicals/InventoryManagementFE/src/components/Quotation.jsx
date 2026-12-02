@@ -3,7 +3,7 @@ import axios from "axios";
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 
 const QuotationPage = () => {
   // ✅ FIXED: Create axios instance with full backend URL
@@ -44,7 +44,7 @@ const QuotationPage = () => {
   const companyDetails = {
     name: "BAIRAVA MEDICALS",
     address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur Chennai 600011",
-    phone: "98657 09626",
+    phone: "+91 63745 99607",
     email: "hiprintsolutions@gmail.com",
     gstin: "33ABCDE1234F1Z5"
   };
@@ -349,24 +349,24 @@ const QuotationPage = () => {
       doc.setFontSize(11);
       doc.setTextColor(0, 0, 0);
       doc.text(`Total Quotations: ${filteredQuotations.length}`, 14, filterY + 5);
-      doc.text(`Total Amount: ₹${totalAmount.toFixed(2)}`, 14, filterY + 12);
+      doc.text(`Total Amount: Rs. ${totalAmount.toFixed(2)}`, 14, filterY + 12);
 
       const tableColumn = [
-        'Quotation #', 'Date', 'Customer', 'Phone', 'Valid Until', 'Total (₹)'
+        'Quotation #', 'Date', 'Customer', 'Phone', 'Valid Until', 'Total (Rs.)'
       ];
 
       const tableRows = filteredQuotations.map(q => [
         q.quotationNumber || '',
-        new Date(q.quotationDate).toLocaleDateString(),
+        q.quotationDate ? new Date(q.quotationDate).toLocaleDateString() : '',
         (q.customerName || '').substring(0, 20),
         q.customerPhone || '',
-        new Date(q.validUntil).toLocaleDateString(),
-        (q.total || 0).toFixed(2)
+        q.validUntil ? new Date(q.validUntil).toLocaleDateString() : '',
+        Number(q.total || 0).toFixed(2)
       ]);
 
       const startY = filterY + 22;
 
-      doc.autoTable({
+      autoTable(doc, {
         head: [tableColumn],
         body: tableRows,
         startY: startY,
@@ -516,7 +516,7 @@ const QuotationPage = () => {
         mrp: product.mrp || product.sellPrice || product.price || 0,
         quantity: 1,
         hsnCode: product.hsnCode || "",
-        gst: product.gst || 0
+        gst: product.gst ?? product.gstRate ?? 5
       }]);
       setSuccess(`${product.name} added to quotation`);
     }
@@ -683,6 +683,87 @@ const QuotationPage = () => {
     }
   };
 
+  // Download single quotation as PDF
+  const handleDownloadQuotationPDF = async (quotation) => {
+    try {
+      let q = quotation || {};
+      if ((!Array.isArray(q.items) || q.items.length === 0) && q.id) {
+        const res = await api.get(`/quotation/${q.id}`);
+        if (res && res.data) {
+          q = res.data;
+        }
+      }
+      const doc = new jsPDF();
+
+      doc.setFontSize(18);
+      doc.setTextColor(99, 102, 241);
+      doc.text(companyDetails.name || 'Quotation', 14, 18);
+
+      doc.setFontSize(9);
+      doc.setTextColor(100, 100, 100);
+      doc.text(`${companyDetails.address || ''} | Ph: ${companyDetails.phone || ''}`, 14, 24);
+      doc.text(`Email: ${companyDetails.email || ''} | GST: ${companyDetails.gst || ''}`, 14, 29);
+
+      doc.setFontSize(13);
+      doc.setTextColor(0, 0, 0);
+      doc.text(`Quotation #: ${q.quotationNumber || '-'}`, 14, 40);
+
+      doc.setFontSize(10);
+      doc.text(`Date: ${q.quotationDate ? new Date(q.quotationDate).toLocaleDateString('en-IN') : '-'}`, 14, 47);
+      doc.text(`Valid Until: ${q.validUntil ? new Date(q.validUntil).toLocaleDateString('en-IN') : '-'}`, 100, 47);
+
+      doc.text(`Customer: ${q.customerName || '-'}`, 14, 56);
+      doc.text(`Phone: ${q.customerPhone || '-'}`, 100, 56);
+      if (q.customerEmail) doc.text(`Email: ${q.customerEmail}`, 14, 62);
+      if (q.customerAddress) doc.text(`Address: ${q.customerAddress}`, 14, 68);
+
+      const itemsList = Array.isArray(q.items) ? q.items : [];
+      const tableColumn = ['#', 'Product', 'Qty', 'Price (Rs.)', 'GST %', 'Total (Rs.)'];
+      const tableRows = itemsList.map((item, idx) => [
+        idx + 1,
+        `${item.productName || ''}${item.productModel ? ` (${item.productModel})` : ''}`,
+        item.quantity || 0,
+        Number(item.price || 0).toFixed(2),
+        `${Number(item.gst || 0)}%`,
+        Number(item.total || 0).toFixed(2)
+      ]);
+
+      const startY = q.customerAddress ? 75 : (q.customerEmail ? 69 : 63);
+      autoTable(doc, {
+        head: [tableColumn],
+        body: tableRows,
+        startY,
+        styles: { fontSize: 9, cellPadding: 3 },
+        headStyles: { fillColor: [99, 102, 241], textColor: [255, 255, 255] },
+        alternateRowStyles: { fillColor: [245, 245, 245] },
+      });
+
+      const finalY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 10 : startY + 30;
+      doc.setFontSize(10);
+      doc.text(`Subtotal: Rs. ${Number(q.subtotal || 0).toFixed(2)}`, 140, finalY);
+      if (Number(q.discount || 0) > 0) {
+        doc.text(`Discount: -Rs. ${Number(q.discount || 0).toFixed(2)}`, 140, finalY + 6);
+      }
+      doc.setFontSize(12);
+      doc.text(`Total: Rs. ${Number(q.total || 0).toFixed(2)}`, 140, finalY + (Number(q.discount || 0) > 0 ? 13 : 7));
+
+      if (q.notes) {
+        doc.setFontSize(9);
+        doc.setTextColor(80, 80, 80);
+        doc.text(`Notes: ${q.notes}`, 14, finalY + 20);
+      }
+
+      const safeNo = String(q.quotationNumber || 'Quotation').replace(/[/\\]/g, '-');
+      doc.save(`${safeNo}.pdf`);
+      setSuccess(`✅ Downloaded ${safeNo}.pdf`);
+      setTimeout(() => setSuccess(''), 3000);
+    } catch (err) {
+      console.error('Quotation PDF download error:', err);
+      setError('❌ Failed to generate quotation PDF');
+      setTimeout(() => setError(''), 3000);
+    }
+  };
+
   // Function to print quotation
   const handlePrintQuotation = (quotation) => {
     const printWindow = window.open('', '_blank');
@@ -824,7 +905,7 @@ const QuotationPage = () => {
             <img src="/avva-logo.jpeg" class="company-logo" alt="Avva Inventory Logo">
             <div class="company-name">BAIRAVA MEDICALS</div>
             <div class="company-details">no 175/1(32/1) ,melpatti ponnappan salai , Perambur Chennai 600011</div>
-            <div class="company-details">Phone: 98657 09626 | Email: hiprintsolutions@gmail.com | GST: 33ABCDE1234F1Z5</div>
+            <div class="company-details">Phone: +91 63745 99607 | Email: hiprintsolutions@gmail.com | GST: 33ABCDE1234F1Z5</div>
           </div>       
           
           <div class="document-title">QUOTATION</div>
@@ -1815,6 +1896,13 @@ const QuotationPage = () => {
                           View
                         </button>
                         <button
+                          style={styles.exportButton}
+                          onClick={() => handleDownloadQuotationPDF(quotation)}
+                          title="Download Quotation PDF"
+                        >
+                          PDF
+                        </button>
+                        <button
                           style={styles.printButton}
                           onClick={() => handlePrintQuotation(quotation)}
                         >
@@ -1965,6 +2053,12 @@ const QuotationPage = () => {
               )}
 
               <div style={styles.viewActions}>
+                <button
+                  style={styles.exportButton}
+                  onClick={() => handleDownloadQuotationPDF(viewingQuotation)}
+                >
+                  📄 {isMobile ? "PDF" : "Download PDF"}
+                </button>
                 <button
                   style={styles.printButton}
                   onClick={() => handlePrintQuotation(viewingQuotation)}

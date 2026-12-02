@@ -191,7 +191,9 @@ class BillItem(db.Model):
     hsn_code = db.Column(db.String(50))
     gst_rate = db.Column(db.Float, default=0.0)
     sell_price = db.Column(db.Float, nullable=False)
-    mrp = db.Column(db.Float, nullable=True)  # MRP snapshot at billing time
+    mrp = db.Column(db.Float, nullable=True)  # Unit MRP snapshot at billing time
+    pack_size = db.Column(db.Integer, default=1)
+    pack_mrp = db.Column(db.Float, nullable=True)  # Whole package MRP snapshot
     quantity = db.Column(db.Integer, nullable=False)
     total = db.Column(db.Float, nullable=False)
     
@@ -214,6 +216,8 @@ class BillItem(db.Model):
             'gstRate': self.gst_rate,
             'sellPrice': round(self.sell_price, 2),
             'mrp': round(self.mrp, 2) if self.mrp else None,
+            'packSize': int(self.pack_size or 1),
+            'packMrp': round(self.pack_mrp, 2) if self.pack_mrp else None,
             'quantity': self.quantity,
             'total': round(self.total, 2),
             'itemStatus': self.item_status

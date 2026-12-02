@@ -4,7 +4,7 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import {
   Search,
   Eye,
@@ -225,12 +225,12 @@ const BillItemsPage = () => {
         item.product_name || '',
         item.product_model || '',
         item.product_type || '',
-        `₹${item.sell_price || 0}`,
+        `Rs. ${Number(item.sell_price || 0).toFixed(2)}`,
         item.quantity || 0,
-        `₹${item.total || 0}`
+        `Rs. ${Number(item.total || 0).toFixed(2)}`
       ]);
 
-      doc.autoTable({
+      autoTable(doc, {
         head: [tableColumn],
         body: tableRows,
         startY: 50,

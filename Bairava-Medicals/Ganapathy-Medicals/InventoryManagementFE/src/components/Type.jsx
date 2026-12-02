@@ -8,6 +8,7 @@ import {
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import axios from "axios";
+import { parseExpiryDate, formatExpiryMonthYear } from "../utils/medicinePackaging";
 
 const API_URL = "http://localhost:5000/api/products";
 const ITEMS_PER_PAGE = 9;
@@ -312,7 +313,8 @@ export default function ItemsByTypePage() {
 
   const getExpiryStatus = (expiryDate) => {
     if (!expiryDate) return { color: 'inherit', label: '' };
-    const expiry = new Date(expiryDate);
+    const expiry = parseExpiryDate(expiryDate);
+    if (!expiry) return { color: 'inherit', label: '' };
     const today = new Date();
     const diffTime = expiry - today;
     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -1269,7 +1271,7 @@ export default function ItemsByTypePage() {
                           fontWeight: getExpiryStatus(item.expiryDate).weight || 'normal',
                           fontSize: isMobile ? '11px' : 'inherit',
                         }}>
-                          {item.expiryDate || '-'} {getExpiryStatus(item.expiryDate).label}
+                          {formatExpiryMonthYear(item.expiryDate) || '-'} {getExpiryStatus(item.expiryDate).label}
                         </span>
                       </td>
 

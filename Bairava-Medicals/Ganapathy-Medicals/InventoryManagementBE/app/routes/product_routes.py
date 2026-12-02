@@ -1,5 +1,5 @@
 from flask import Blueprint, request, jsonify
-from app.models.product import Product
+from app.models.product import Product, resolve_pack_size
 from app.models.supplier import Supplier, Item
 from app.models.supplier_invoice import SupplierInvoiceItem
 from app.services.inventory_sync import reconcile_pending_supplier_items
@@ -76,6 +76,30 @@ def validate_product_data(data, partial=False):
         except (TypeError, ValueError):
             errors.append("Invalid MRP")
 
+    if "packMrp" in data and data.get("packMrp") not in (None, ""):
+        try:
+            pack_mrp = float(data.get("packMrp"))
+            if pack_mrp < 0:
+                errors.append("Package MRP cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid Package MRP")
+
+    if "packSize" in data and data.get("packSize") not in (None, ""):
+        try:
+            pack_size = _parse_int(data.get("packSize"), 1)
+            if pack_size < 1:
+                errors.append("Package size must be at least 1")
+        except (TypeError, ValueError):
+            errors.append("Invalid package size")
+
+    if "gstRate" in data and data.get("gstRate") not in (None, ""):
+        try:
+            gst_rate = float(data.get("gstRate"))
+            if gst_rate < 0:
+                errors.append("GST rate cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Invalid GST rate")
+
     if not partial or "quantity" in data:
         try:
             quantity = _parse_int(data.get("quantity"), 0)
@@ -85,6 +109,61 @@ def validate_product_data(data, partial=False):
             errors.append("Invalid quantity")
 
     return errors
+
+
+def _apply_packaging_and_pricing(product, data):
+    """Apply pack_size, pack_mrp, pack_buy_price, and derived per-unit prices consistently."""
+    raw_pack = data.get("packSize") if "packSize" in data else data.get("pack_size")
+    if raw_pack not in (None, ""):
+        product.pack_size = resolve_pack_size(product.type or "", raw_pack)
+    else:
+        product.pack_size = resolve_pack_size(product.type or "", product.pack_size or 1)
+
+    pack = max(1, int(product.pack_size or 1))
+
+    gst_rate = float(product.gst_rate or 0.0)
+    has_pack_mrp = "packMrp" in data or "pack_mrp" in data
+    raw_pack_mrp = data.get("packMrp") if "packMrp" in data else data.get("pack_mrp")
+    has_explicit_sell = "sellPrice" in data and data.get("sellPrice") not in (None, "", 0, "0")
+    if has_pack_mrp:
+        if raw_pack_mrp not in (None, ""):
+            pack_mrp_val = float(raw_pack_mrp)
+            product.pack_mrp = round(pack_mrp_val, 2)
+            unit_mrp = round(pack_mrp_val / pack, 2)
+            product.mrp = unit_mrp
+            if not has_explicit_sell:
+                product.sell_price = unit_mrp
+        else:
+            product.pack_mrp = None
+            if "mrp" in data:
+                raw_mrp = data.get("mrp")
+                product.mrp = float(raw_mrp) if raw_mrp not in (None, "") else None
+    elif "mrp" in data:
+        raw_mrp = data.get("mrp")
+        unit_mrp = float(raw_mrp) if raw_mrp not in (None, "") else None
+        product.mrp = unit_mrp
+        if unit_mrp is not None:
+            product.pack_mrp = round(unit_mrp * pack, 2)
+            if not has_explicit_sell:
+                product.sell_price = unit_mrp
+        else:
+            product.pack_mrp = None
+
+    has_buy_base = "packBuyBase" in data or "baseBuyPrice" in data
+    raw_buy_base = data.get("packBuyBase") if "packBuyBase" in data else data.get("baseBuyPrice")
+    has_pack_buy = "packBuyPrice" in data or "pack_buy_price" in data
+    raw_pack_buy = data.get("packBuyPrice") if "packBuyPrice" in data else data.get("pack_buy_price")
+    if has_buy_base and raw_buy_base not in (None, ""):
+        pack_buy_val = round(float(raw_buy_base) * (1.0 + gst_rate / 100.0), 2)
+        product.pack_buy_price = pack_buy_val
+        product.buy_price = round(pack_buy_val / pack, 2)
+    elif has_pack_buy and raw_pack_buy not in (None, ""):
+        pack_buy_val = float(raw_pack_buy)
+        product.pack_buy_price = round(pack_buy_val, 2)
+        if "buyPrice" not in data:
+            product.buy_price = round(pack_buy_val / pack, 2)
+    elif "buyPrice" in data:
+        product.pack_buy_price = round(float(product.buy_price or 0) * pack, 2)
 
 
 # ------------------ CREATE PRODUCT ------------------
@@ -108,7 +187,7 @@ def create_product():
             expiry_date=_clean_str(data.get("expiryDate")),
             manufacturer=_clean_str(data.get("manufacturer")),
             hsn_code=_clean_str(data.get("hsnCode")),
-            gst_rate=_parse_float(data.get("gstRate"), 0.0),
+            gst_rate=_parse_float(data.get("gstRate"), 5.0),
             category=_clean_str(data.get("category")),
             composition=_clean_str(data.get("composition")),
             model=_clean_str(data.get("model")),
@@ -125,6 +204,7 @@ def create_product():
             supplier_id=supplier_id,
         )
 
+        _apply_packaging_and_pricing(product, data)
         product.calculate_values()
 
         db.session.add(product)
@@ -268,6 +348,7 @@ def update_product(id):
         if has_supplier:
             product.supplier_id = supplier_id
 
+        _apply_packaging_and_pricing(product, data)
         product.calculate_values()
 
         db.session.commit()
@@ -361,6 +442,7 @@ def bulk_create_products():
                     supplier_id=sup_id,
                 )
 
+                _apply_packaging_and_pricing(product, product_data)
                 product.calculate_values()
                 db.session.add(product)
                 created_products.append(product)

@@ -69,6 +69,8 @@ def search_products_for_billing():
             'gstRate': p.gst_rate or 0.0,
             'sellPrice': p.sell_price,
             'mrp': p.mrp,
+            'packSize': int(getattr(p, 'pack_size', 1) or 1),
+            'packMrp': getattr(p, 'pack_mrp', None),
             'quantity': p.quantity,
             'inStock': p.quantity > 0
         } for p in products]
@@ -107,6 +109,9 @@ def get_product_by_barcode(barcode):
             'hsnCode': product.hsn_code or '',
             'gstRate': product.gst_rate or 0.0,
             'sellPrice': product.sell_price,
+            'mrp': product.mrp,
+            'packSize': int(getattr(product, 'pack_size', 1) or 1),
+            'packMrp': getattr(product, 'pack_mrp', None),
             'quantity': product.quantity
         }), 200
         
@@ -350,11 +355,14 @@ def create_bill():
             bill_item.gst_rate = product.gst_rate or 0.0
             bill_item.sell_price = product.sell_price
             bill_item.mrp = product.mrp
+            bill_item.pack_size = int(getattr(product, 'pack_size', 1) or 1)
+            bill_item.pack_mrp = getattr(product, 'pack_mrp', None)
             bill_item.quantity = quantity
             bill_item.total = item_total
             
             # Update product quantity
             product.quantity -= quantity
+            product.calculate_values()
             
             bill.items.append(bill_item)
             items_added.append({
@@ -779,6 +787,8 @@ def get_bill_by_id(bill_id):
             'expiry_date': item.expiry_date,
             'sell_price': item.sell_price,
             'mrp': item.mrp,
+            'pack_size': getattr(item, 'pack_size', 1) or 1,
+            'pack_mrp': getattr(item, 'pack_mrp', None),
             'quantity': item.quantity,
             'total': item.total,
             'item_status': item.item_status

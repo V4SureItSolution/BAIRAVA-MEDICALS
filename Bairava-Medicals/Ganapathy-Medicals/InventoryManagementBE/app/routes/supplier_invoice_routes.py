@@ -2,7 +2,7 @@ from flask import Blueprint, request, jsonify, make_response
 from app import db
 from app.models.supplier import Supplier
 from app.models.supplier_invoice import SupplierInvoice, SupplierInvoiceItem
-from app.models.product import Product
+from app.models.product import Product, resolve_pack_size
 from app.services.inventory_sync import sync_product_for_supplier_item
 from datetime import datetime
 import traceback
@@ -40,7 +40,17 @@ def create_supplier_invoice():
         supplier_code = (data.get('supplier_code') or data.get('supplierCode', '')).strip()
         gstin = (data.get('gstin', '')).strip()
         series = (data.get('series', '')).strip()
-        discount = float(data.get('discount', 0.0) or 0.0)
+        has_discount_percent = 'discount_percent' in data or 'discountPercent' in data or data.get('discount_type') == 'percentage'
+        if 'discount_percent' in data or 'discountPercent' in data:
+            raw_disc_pct = data.get('discount_percent') if 'discount_percent' in data else data.get('discountPercent')
+            discount_percent = max(0.0, min(100.0, float(raw_disc_pct or 0.0)))
+            discount = 0.0
+        elif data.get('discount_type') == 'percentage':
+            discount_percent = max(0.0, min(100.0, float(data.get('discount', 0.0) or 0.0)))
+            discount = 0.0
+        else:
+            discount_percent = 0.0
+            discount = float(data.get('discount', 0.0) or 0.0)
         other_crdt = float(data.get('other_crdt') or data.get('otherCrDt', 0.0) or 0.0)
         coin_adj = float(data.get('coin_adj') or data.get('coinAdj', 0.0) or 0.0)
         notes = data.get('notes', '').strip()
@@ -71,6 +81,7 @@ def create_supplier_invoice():
             invoice_no=invoice_no,
             invoice_date=parsed_date,
             discount=discount,
+            discount_percent=discount_percent,
             other_crdt=other_crdt,
             coin_adj=coin_adj,
             notes=notes,
@@ -85,31 +96,46 @@ def create_supplier_invoice():
             if not prod_name:
                 continue
 
-            qty = int(item.get('quantity') or item.get('qty', 0))
-            free_qty = int(item.get('free_quantity') or item.get('freeQty', 0))
+            prod_type = (item.get('product_type') or item.get('productType') or item.get('type', '')).strip()
+            raw_pack = item.get('pack_size') if 'pack_size' in item else item.get('packSize', 1)
+            pack_size = resolve_pack_size(prod_type, raw_pack)
+
+            qty = int(float(item.get('quantity') or item.get('qty') or 0))
+            free_qty = int(float(item.get('free_quantity') or item.get('freeQty') or 0))
             batch_no = (item.get('batch_no') or item.get('batchNo', '')).strip()
             expiry_date = (item.get('expiry_date') or item.get('expiryDate', '')).strip()
             hsn_code = (item.get('hsn_code') or item.get('hsnCode', '')).strip()
-            purchase_price = float(item.get('purchase_price') or item.get('purchasePrice') or item.get('buyPrice', 0.0))
-            sales_price = float(item.get('sales_price') or item.get('salesPrice') or item.get('sellPrice', 0.0))
+            purchase_price = float(item.get('purchase_price') or item.get('purchasePrice') or item.get('buy_price') or item.get('buyPrice') or 0.0)
+            raw_gst = item.get('gst_rate') if 'gst_rate' in item else item.get('gstRate')
+            gst_rate = float(raw_gst) if raw_gst not in (None, '') else 5.0
+            pack_mrp = float(item.get('pack_mrp') or item.get('packMrp') or item.get('mrp') or 0.0)
+            raw_sell = float(item.get('sales_price') or item.get('salesPrice') or item.get('sellPrice') or 0.0)
 
-            item_total = round(qty * purchase_price, 2)
+            buy_price_with_gst = round(purchase_price * (1.0 + gst_rate / 100.0), 2)
+            gst_amount = round(qty * (buy_price_with_gst - purchase_price), 2)
+            item_total = round(qty * buy_price_with_gst, 2)
             subtotal += item_total
 
-            total_received_units = qty + free_qty
+            total_received_units = (qty + free_qty) * pack_size
+            unit_buy_price = round(buy_price_with_gst / pack_size, 2)
+            unit_sell_price = round(raw_sell, 2) if raw_sell > 0 else (round(pack_mrp / pack_size, 2) if pack_mrp > 0 else 0.0)
 
             # ===== SYNCHRONIZE WITH MEDICINE (Product) =====
             synced_prod = sync_product_for_supplier_item(
                 supplier_id=supplier_id,
                 name=prod_name,
                 model=(item.get('model') or '').strip(),
-                item_type=(item.get('type') or '').strip(),
-                buy_price=purchase_price,
-                sell_price=sales_price,
+                item_type=prod_type,
+                buy_price=unit_buy_price,
+                sell_price=unit_sell_price,
                 batch_no=batch_no,
                 expiry_date=expiry_date,
                 hsn_code=hsn_code,
                 quantity_delta=total_received_units,
+                pack_size=pack_size,
+                gst_rate=gst_rate,
+                pack_mrp=pack_mrp if pack_mrp > 0 else None,
+                pack_buy_price=buy_price_with_gst if buy_price_with_gst > 0 else None,
             )
             prod_id = synced_prod.id
 
@@ -117,20 +143,29 @@ def create_supplier_invoice():
                 invoice_id=invoice.id,
                 product_id=prod_id,
                 product_name=prod_name,
+                product_type=prod_type or None,
+                pack_size=pack_size,
                 quantity=qty,
                 free_quantity=free_qty,
                 batch_no=batch_no or None,
                 expiry_date=expiry_date or None,
                 hsn_code=hsn_code or None,
                 purchase_price=purchase_price,
-                sales_price=sales_price,
+                pack_mrp=pack_mrp,
+                gst_rate=gst_rate,
+                gst_amount=gst_amount,
+                buy_price_with_gst=buy_price_with_gst,
+                sales_price=unit_sell_price,
                 total_amount=item_total
             )
             db.session.add(inv_item)
             invoice_items.append(inv_item)
 
         invoice.subtotal = round(subtotal, 2)
-        total_amt = max(0.0, subtotal - discount + other_crdt + coin_adj)
+        if has_discount_percent:
+            invoice.discount_percent = round(discount_percent, 2)
+            invoice.discount = round((invoice.subtotal * discount_percent) / 100.0, 2)
+        total_amt = max(0.0, invoice.subtotal - float(invoice.discount or 0.0) + other_crdt + coin_adj)
         invoice.total_amount = round(total_amt, 2)
 
         db.session.commit()
@@ -231,7 +266,8 @@ def delete_supplier_invoice(invoice_id):
             if inv_item.product_id:
                 prod = db.session.get(Product, inv_item.product_id)
                 if prod:
-                    deduct_qty = int(inv_item.quantity or 0) + int(inv_item.free_quantity or 0)
+                    pack = max(1, int(getattr(inv_item, 'pack_size', 1) or 1))
+                    deduct_qty = (int(inv_item.quantity or 0) + int(inv_item.free_quantity or 0)) * pack
                     prod.quantity = max(0, int(prod.quantity or 0) - deduct_qty)
                     prod.calculate_values()
 

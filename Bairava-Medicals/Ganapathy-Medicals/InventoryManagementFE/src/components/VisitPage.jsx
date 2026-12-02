@@ -3,7 +3,8 @@ import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
+import { STORE_PHONE, normalizeStorePhone } from '../utils/medicinePackaging';
 import {
   Search,
   Eye,
@@ -92,7 +93,7 @@ const VisitBillPage = () => {
     name: "BAIRAVA MEDICALS",
     address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur",
     city: "Chennai 600011",
-    phone: "98401 50118",
+    phone: STORE_PHONE,
     email: "",
     gst: "",
     logo: null,
@@ -239,7 +240,7 @@ const VisitBillPage = () => {
           name: "BAIRAVA MEDICALS",
           address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur",
           city: "Chennai 600011",
-          phone: "98401 50118",
+          phone: STORE_PHONE,
           email: "",
           gst: "",
           logo: null,
@@ -254,7 +255,7 @@ const VisitBillPage = () => {
         name: "BAIRAVA MEDICALS",
         address: "no 175/1(32/1) ,melpatti ponnappan salai , Perambur",
         city: "Chennai 600011",
-        phone: "98401 50118",
+        phone: STORE_PHONE,
         email: "",
         gst: "",
         logo: null,
@@ -284,7 +285,7 @@ const VisitBillPage = () => {
         name: company.name || "BAIRAVA MEDICALS",
         address: company.address || "no 175/1(32/1) ,melpatti ponnappan salai , Perambur",
         city: company.city || "Chennai 600011",
-        phone: company.phone || "98401 50118",
+        phone: normalizeStorePhone(company.phone),
         email: company.email || "",
         gst: company.gst_number || company.gst || "",
         logo: company.logo || null,
@@ -886,23 +887,23 @@ const VisitBillPage = () => {
       doc.setFontSize(11);
       doc.setTextColor(0, 0, 0);
       doc.text(`Total Bills: ${filteredBills.length}`, 14, filterY + 5);
-      doc.text(`Total Amount: ₹${totalAmount.toFixed(2)}`, 14, filterY + 12);
-      doc.text(`Total Discount: ₹${totalDiscount.toFixed(2)}`, 14, filterY + 19);
-      doc.text(`Total Paid: ₹${totalPaid.toFixed(2)}`, 14, filterY + 26);
-      doc.text(`Total Due: ₹${totalDue.toFixed(2)}`, 14, filterY + 33);
+      doc.text(`Total Amount: Rs. ${totalAmount.toFixed(2)}`, 14, filterY + 12);
+      doc.text(`Total Discount: Rs. ${totalDiscount.toFixed(2)}`, 14, filterY + 19);
+      doc.text(`Total Paid: Rs. ${totalPaid.toFixed(2)}`, 14, filterY + 26);
+      doc.text(`Total Due: Rs. ${totalDue.toFixed(2)}`, 14, filterY + 33);
 
       const tableColumn = [
         'Bill No', 'Date', 'Customer', 'Type', 'Items', 'Subtotal', 'Discount',
-        'Total (₹)', 'Paid (₹)', 'Due (₹)', 'Method'
+        'Total (Rs.)', 'Paid (Rs.)', 'Due (Rs.)', 'Method'
       ];
 
       const tableRows = filteredBills.map(bill => {
         // Format discount display
         let discountDisplay = '';
         if (bill.discountType === 'percentage') {
-          discountDisplay = `${bill.discountValue}%`;
+          discountDisplay = `${bill.discountValue || 0}%`;
         } else {
-          discountDisplay = `₹${bill.discountAmount.toFixed(2)}`;
+          discountDisplay = `Rs. ${(bill.discountAmount || 0).toFixed(2)}`;
         }
 
         return [
@@ -922,7 +923,7 @@ const VisitBillPage = () => {
 
       const startY = filterY + 42;
 
-      doc.autoTable({
+      autoTable(doc, {
         head: [tableColumn],
         body: tableRows,
         startY: startY,
@@ -1175,7 +1176,6 @@ const VisitBillPage = () => {
         </div>
         <div class="footer-bottom">
           <div class="footer-left">
-            <p>Goods once sold cannot be taken back.</p>
             <p>${companyDetails.dlNo || 'D.L. No. 0175 / ZIV / 20 / 21'}</p>
           </div>
           <div class="served-by">
