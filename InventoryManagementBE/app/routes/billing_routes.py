@@ -46,17 +46,19 @@ def search_products_for_billing():
     try:
         query = request.args.get('q', '').strip()
         
-        if not query or len(query) < 2:
+        if not query:
             return jsonify([]), 200
             
-        # Search in name, model, and type, only show products with stock > 0
+        # Search in name, model, type, batch_no, and composition; only show products with stock > 0
         products = Product.query.filter(
             or_(
                 Product.name.ilike(f'%{query}%'),
                 Product.model.ilike(f'%{query}%'),
-                Product.type.ilike(f'%{query}%')
+                Product.type.ilike(f'%{query}%'),
+                Product.batch_no.ilike(f'%{query}%'),
+                Product.composition.ilike(f'%{query}%')
             )
-        ).filter(Product.quantity > 0).limit(10).all()
+        ).filter(Product.quantity > 0).order_by(Product.name.asc(), Product.expiry_date.asc(), Product.id.asc()).limit(50).all()
         
         result = [{
             'id': p.id,
@@ -72,6 +74,7 @@ def search_products_for_billing():
             'packSize': int(getattr(p, 'pack_size', 1) or 1),
             'packMrp': getattr(p, 'pack_mrp', None),
             'quantity': p.quantity,
+            'isPrescriptionRequired': bool(getattr(p, 'is_prescription_required', False)),
             'inStock': p.quantity > 0
         } for p in products]
         

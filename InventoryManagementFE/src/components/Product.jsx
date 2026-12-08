@@ -78,6 +78,7 @@ export default function ItemsPage() {
   const [showImportModal, setShowImportModal] = useState(false);
   const [importedItems, setImportedItems] = useState([]);
   const [processingImport, setProcessingImport] = useState(false);
+  const [importProgress, setImportProgress] = useState({ processed: 0, total: 0 });
   const [importStats, setImportStats] = useState({ added: 0, updated: 0, skipped: 0 });
 
   // Pagination state
@@ -95,6 +96,9 @@ export default function ItemsPage() {
   const [processingBill, setProcessingBill] = useState(false);
 
   const currentPageRef = useRef(1);
+  const searchRef = useRef("");
+  const hasMountedRef = useRef(false);
+  const editFieldRefs = useRef({});
 
   // Mobile detection
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -143,19 +147,70 @@ export default function ItemsPage() {
     currentPageRef.current = currentPage;
   }, [currentPage]);
 
+  useEffect(() => {
+    searchRef.current = search;
+  }, [search]);
+
+  useEffect(() => {
+    if (showEditModal && editingItem) {
+      setTimeout(() => {
+        const el = editFieldRefs.current['name'];
+        if (el) {
+          el.focus();
+          if (typeof el.select === 'function') el.select();
+        }
+      }, 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showEditModal]);
+
+  const setEditFieldRef = (key) => (el) => {
+    if (el) {
+      editFieldRefs.current[key] = el;
+    } else {
+      delete editFieldRefs.current[key];
+    }
+  };
+
+  const focusEditField = (key) => {
+    const el = editFieldRefs.current[key];
+    if (el) {
+      el.focus();
+      if (typeof el.select === 'function' && el.tagName === 'INPUT' && el.type !== 'checkbox') {
+        el.select();
+      }
+    }
+  };
+
+  const handleEditEnterMove = (e, nextKey) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      focusEditField(nextKey);
+    }
+  };
+
   // Real-time synchronization when Suppliers page or another tab updates stock
   useEffect(() => {
     const unsubscribe = subscribeInventorySync(() => {
-      loadProducts(currentPageRef.current);
+      loadProducts(currentPageRef.current, searchRef.current);
       loadSuppliers();
     });
     return unsubscribe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reset to first page when search changes
+  // Debounced server-side search across all pages when search changes
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     setCurrentPage(1);
+    const timer = setTimeout(() => {
+      loadProducts(1, search);
+    }, 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
   // Auto-hide message after 3 seconds
@@ -185,10 +240,18 @@ export default function ItemsPage() {
     return { color: 'inherit', label: '' };
   };
 
-  const loadProducts = async (page = 1) => {
+  const loadProducts = async (page = 1, searchTerm = searchRef.current) => {
     setLoading(true);
     try {
-      const res = await axiosRequest(`${API_URL}?page=${page}&per_page=${itemsPerPage}`);
+      const params = new URLSearchParams({
+        page: String(page),
+        per_page: String(itemsPerPage),
+      });
+      const trimmedSearch = (searchTerm || "").trim();
+      if (trimmedSearch) {
+        params.set("search", trimmedSearch);
+      }
+      const res = await axiosRequest(`${API_URL}?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
 
       const data = await res.json();
@@ -390,20 +453,6 @@ export default function ItemsPage() {
       mrp: preserveRawInputs ? item.mrp : mrpNum,
       quantity: preserveRawInputs ? item.quantity : qtyNum
     };
-  };
-
-  // ================= DUPLICATE CHECK =================
-  const isSameProduct = (a, b) => {
-    const aBuyPrice = parseFloat(a.buyPrice || a.buy_price || 0);
-    const bBuyPrice = parseFloat(b.buyPrice || b.buy_price || 0);
-
-    return (
-      a.name?.toLowerCase() === b.name?.toLowerCase() &&
-      a.model?.toLowerCase() === (b.model || '').toLowerCase() &&
-      a.type?.toLowerCase() === (b.type || '').toLowerCase() &&
-      parseFloat(a.watts || 0) === parseFloat(b.watts || 0) &&
-      aBuyPrice === bBuyPrice
-    );
   };
 
   const isAutoMatchedSell = (item) => {
@@ -671,45 +720,82 @@ export default function ItemsPage() {
   // ================= EXPORT TO EXCEL =================
   const handleExport = async () => {
     try {
-      const res = await axiosRequest(`${API_URL}?page=1&per_page=1000`);
-      const data = await res.json();
-
       let productsArray = [];
-      if (data && data.items && Array.isArray(data.items)) {
-        productsArray = data.items;
-      } else if (Array.isArray(data)) {
-        productsArray = data;
+      let pageNum = 1;
+      let totalPagesToFetch = 1;
+      do {
+        const res = await axiosRequest(`${API_URL}?page=${pageNum}&per_page=1000`);
+        const data = await res.json();
+        if (data && data.items && Array.isArray(data.items)) {
+          productsArray = productsArray.concat(data.items);
+          totalPagesToFetch = data.pages || 1;
+        } else if (Array.isArray(data)) {
+          productsArray = data;
+          break;
+        } else {
+          break;
+        }
+        pageNum += 1;
+      } while (pageNum <= totalPagesToFetch);
+
+      if (productsArray.length === 0) {
+        showMessage("info", "No products available to export");
+        return;
       }
 
-      const exportData = productsArray.map(item => ({
-        'ID': item.id || '',
-        'Name': item.name || '',
-        'Supplier': item.supplierName || '',
-        'Model': item.model || '',
-        'Type': item.type || '',
-        'Pack Size': item.packSize || 1,
-        'GST (%)': item.gstRate || 0,
-        'Buy Price (Unit)': item.buyPrice || 0,
-        'MRP': item.packMrp || item.mrp || item.sellPrice || 0,
-        'Unit MRP': item.mrp || item.sellPrice || 0,
-        'Quantity (Units)': item.quantity || 0,
-        'Amount': ((item.mrp || item.sellPrice || 0) * (item.quantity || 0)).toFixed(2)
-      }));
+      const exportData = productsArray.map(item => {
+        const packSizeVal = Math.max(1, Number(item.packSize || 1));
+        const unitSell = parseFloat(item.sellPrice || item.mrp || 0);
+        const unitMrp = parseFloat(item.mrp || item.sellPrice || 0);
+        const packMrpVal = item.packMrp ? parseFloat(item.packMrp) : Number((unitMrp * packSizeVal).toFixed(2));
+        const packBuyVal = item.packBuyPrice ? parseFloat(item.packBuyPrice) : Number((parseFloat(item.buyPrice || 0) * packSizeVal).toFixed(2));
+        const packageLabel = isPackableForm(item.type, packSizeVal) ? `1×${packSizeVal}'s` : 'Unit (1)';
+        return {
+          'ID': item.id || '',
+          'Name': item.name || '',
+          'Supplier': item.supplierName || '',
+          'Strength': item.model || '',
+          'Form': item.type || '',
+          'Package': packageLabel,
+          'Batch No': item.batchNo || '',
+          'Expiry': formatExpiryMonthYear(item.expiryDate) || '',
+          'Manufacturer': item.manufacturer || '',
+          'Buy Price (Unit)': parseFloat(item.buyPrice || 0),
+          'Pack Buy Price': packBuyVal,
+          'MRP': packMrpVal,
+          'Sell Price': unitSell,
+          'Qty': Number(item.quantity || 0),
+          'Total': Number((unitSell * (item.quantity || 0)).toFixed(2))
+        };
+      });
 
       const worksheet = XLSX.utils.json_to_sheet(exportData);
+      for (let r = 1; r <= exportData.length; r++) {
+        const totalCellRef = XLSX.utils.encode_cell({ r, c: 14 });
+        if (worksheet[totalCellRef]) {
+          worksheet[totalCellRef].t = 'n';
+          worksheet[totalCellRef].z = '0.00';
+        }
+      }
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, "Products");
 
       const wscols = [
         { wch: 8 },  // ID
-        { wch: 20 }, // Name
-        { wch: 15 }, // Model
-        { wch: 15 }, // Type
-        { wch: 12 }, // Warranty
-        { wch: 12 }, // Buy Price
+        { wch: 24 }, // Name
+        { wch: 18 }, // Supplier
+        { wch: 14 }, // Strength
+        { wch: 12 }, // Form
+        { wch: 12 }, // Package
+        { wch: 14 }, // Batch No
+        { wch: 10 }, // Expiry
+        { wch: 16 }, // Manufacturer
+        { wch: 15 }, // Buy Price (Unit)
+        { wch: 14 }, // Pack Buy Price
+        { wch: 12 }, // MRP
         { wch: 12 }, // Sell Price
-        { wch: 10 }, // Quantity
-        { wch: 12 }, // Amount
+        { wch: 10 }, // Qty
+        { wch: 12 }, // Total
       ];
       worksheet['!cols'] = wscols;
 
@@ -725,11 +811,92 @@ export default function ItemsPage() {
       const date = new Date().toISOString().split('T')[0];
       saveAs(file, `Products_${date}.xlsx`);
 
-      showMessage("success", "Export successful!");
+      showMessage("success", `Exported ${exportData.length} product(s) successfully!`);
     } catch (err) {
       console.error("Export error:", err);
       showMessage("error", "Failed to export");
     }
+  };
+
+  // ================= IMPORT HELPERS =================
+  const normalizeImportHeader = (key) =>
+    String(key || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const parseImportNumber = (val, defaultVal = 0) => {
+    if (val === null || val === undefined || val === '') return defaultVal;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : defaultVal;
+    const cleaned = String(val)
+      .replace(/₹|rs\.?|inr|,/gi, '')
+      .replace(/%/g, '')
+      .trim();
+    const match = cleaned.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return defaultVal;
+    const num = parseFloat(match[0]);
+    return Number.isFinite(num) ? num : defaultVal;
+  };
+
+  const parseImportPackSize = (val, defaultVal = 1) => {
+    if (val === null || val === undefined || val === '') return defaultVal;
+    if (typeof val === 'number') return val > 0 ? Math.round(val) : defaultVal;
+    const str = String(val).trim();
+    const multMatch = str.match(/\d+\s*[x*×]\s*(\d+)/i);
+    if (multMatch) {
+      const n = parseInt(multMatch[1], 10);
+      return n > 0 ? n : defaultVal;
+    }
+    const numMatch = str.match(/\d+/);
+    if (numMatch) {
+      const n = parseInt(numMatch[0], 10);
+      return n > 0 ? n : defaultVal;
+    }
+    return defaultVal;
+  };
+
+  const parseImportExpiry = (val) => {
+    if (val === null || val === undefined || val === '') return '';
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      const m = String(val.getMonth() + 1).padStart(2, '0');
+      const y = val.getFullYear();
+      return `${m}/${y}`;
+    }
+    if (typeof val === 'number' && val > 20000 && val < 100000 && XLSX.SSF?.parse_date_code) {
+      const parsed = XLSX.SSF.parse_date_code(val);
+      if (parsed && parsed.y && parsed.m) {
+        return `${String(parsed.m).padStart(2, '0')}/${parsed.y}`;
+      }
+    }
+    const str = String(val).trim();
+    const myShort = str.match(/^(\d{1,2})[-/](\d{2})$/);
+    if (myShort) {
+      return `${myShort[1].padStart(2, '0')}/20${myShort[2]}`;
+    }
+    const monthNames = {
+      jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+      jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+    };
+    const namedMatch = str.match(/^([a-z]{3,})[-\s/]+(\d{2,4})$/i);
+    if (namedMatch) {
+      const monKey = namedMatch[1].slice(0, 3).toLowerCase();
+      if (monthNames[monKey]) {
+        const yr = namedMatch[2].length === 2 ? `20${namedMatch[2]}` : namedMatch[2];
+        return `${monthNames[monKey]}/${yr}`;
+      }
+    }
+    return formatExpiryMonthYear(str);
+  };
+
+  const getImportField = (normRow, aliases) => {
+    for (const alias of aliases) {
+      const val = normRow[alias];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return val;
+      }
+    }
+    return '';
   };
 
   // ================= UPDATED IMPORT FROM EXCEL =================
@@ -742,9 +909,44 @@ export default function ItemsPage() {
     reader.onload = (evt) => {
       try {
         const data = new Uint8Array(evt.target.result);
-        const workbook = XLSX.read(data, { type: "array" });
-        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-        const jsonData = XLSX.utils.sheet_to_json(worksheet);
+        const workbook = XLSX.read(data, { type: "array", cellDates: true });
+        let matrix = [];
+        for (const sheetName of workbook.SheetNames) {
+          const ws = workbook.Sheets[sheetName];
+          const candidate = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+          if (candidate.some((row) => Array.isArray(row) && row.some((c) => c !== '' && c !== null && c !== undefined))) {
+            matrix = candidate;
+            break;
+          }
+        }
+        const nameAliases = new Set([
+          'name', 'medicine name', 'medicine', 'item name', 'product name',
+          'product', 'particulars', 'drug name', 'description', 'item'
+        ]);
+        let headerRowIdx = 0;
+        for (let r = 0; r < Math.min(matrix.length, 10); r++) {
+          const rowCells = Array.isArray(matrix[r]) ? matrix[r] : [];
+          if (rowCells.some((cell) => nameAliases.has(normalizeImportHeader(cell)))) {
+            headerRowIdx = r;
+            break;
+          }
+        }
+
+        const rawHeaders = (matrix[headerRowIdx] || []).map((h, idx) => {
+          const clean = String(h || '').trim();
+          return clean || `__col_${idx}`;
+        });
+        const dataRows = matrix.slice(headerRowIdx + 1).filter((row) =>
+          Array.isArray(row) && row.some((cell) => cell !== '' && cell !== null && cell !== undefined)
+        );
+
+        const jsonData = dataRows.map((row) => {
+          const obj = {};
+          rawHeaders.forEach((h, idx) => {
+            obj[h] = row[idx] !== undefined ? row[idx] : '';
+          });
+          return obj;
+        });
 
         if (jsonData.length === 0) {
           showMessage("error", "No data found in the file");
@@ -753,33 +955,169 @@ export default function ItemsPage() {
 
         console.log('Imported data:', jsonData);
 
-        // Process each row and map to our data structure
         const processedItems = jsonData.map((row, index) => {
-          // Try different possible column names
-          const name = row['Name'] || row['name'] || row['Product'] || row['product'] || '';
-          const model = row['Model'] || row['model'] || '';
-          const type = row['Type'] || row['type'] || '';
-          const warranty = row['Warranty'] || row['watts'] || row['Warranty'] || row['Warranty Period'] || '';
-          const buyPrice = parseFloat(row['Buy Price'] || row['buyPrice'] || row['Buy Price'] || row['BuyPrice'] || 0);
-          const sellPrice = parseFloat(row['Sell Price'] || row['sellPrice'] || row['Sell Price'] || row['SellPrice'] || 0);
-          const quantity = parseInt(row['Quantity'] || row['quantity'] || row['Qty'] || 0);
+          const normRow = {};
+          Object.entries(row).forEach(([k, v]) => {
+            const nk = normalizeImportHeader(k);
+            if (nk && (normRow[nk] === undefined || String(normRow[nk]).trim() === '')) {
+              normRow[nk] = v;
+            }
+          });
+
+          const name = String(getImportField(normRow, [
+            'name', 'medicine name', 'item name', 'product name', 'product',
+            'particulars', 'medicine', 'drug name', 'description', 'item'
+          ]) || '').trim();
+
+          const model = String(getImportField(normRow, [
+            'strength', 'strength dose', 'dose', 'model', 'power', 'mg'
+          ]) || '').trim();
+
+          const type = String(getImportField(normRow, [
+            'form', 'medicine form', 'dosage form', 'type', 'category', 'unit type', 'pack type'
+          ]) || '').trim();
+
+          const rawPack = getImportField(normRow, [
+            'pack size', 'packsize', 'package', 'packing', 'units per pack',
+            'units per package', 'strip size', 'pack qty', 'pack'
+          ]);
+          const packSize = resolvePackSize(type, parseImportPackSize(rawPack, 1));
+
+          const batchNo = String(getImportField(normRow, [
+            'batch no', 'batch number', 'batchno', 'batch', 'lot no', 'lot'
+          ]) || '').trim();
+
+          const rawExpiry = getImportField(normRow, [
+            'expiry date', 'expirydate', 'expiry', 'exp date', 'exp dt', 'exp', 'valid upto'
+          ]);
+          const expiryDate = parseImportExpiry(rawExpiry);
+
+          const manufacturer = String(getImportField(normRow, [
+            'manufacturer', 'mfg', 'mfr', 'mfg by', 'brand', 'make', 'company'
+          ]) || '').trim();
+
+          const supplierName = String(getImportField(normRow, [
+            'supplier', 'supplier name', 'vendor', 'distributor', 'party name', 'party'
+          ]) || '').trim();
+
+          const matchedSupplier = supplierName
+            ? suppliers.find(
+                (s) =>
+                  (s.company && s.company.toLowerCase() === supplierName.toLowerCase()) ||
+                  (s.name && s.name.toLowerCase() === supplierName.toLowerCase())
+              )
+            : null;
+
+          const hsnCode = String(getImportField(normRow, [
+            'hsn code', 'hsncode', 'hsn sac', 'hsn'
+          ]) || '').trim();
+
+          const rawGst = getImportField(normRow, [
+            'gst', 'gst rate', 'gstrate', 'tax', 'tax rate'
+          ]);
+          const gstRate = rawGst !== '' ? Math.max(0, parseImportNumber(rawGst, 0)) : null;
+
+          const composition = String(getImportField(normRow, [
+            'composition', 'generic name', 'generic', 'salt', 'contents'
+          ]) || '').trim();
+
+          const rawUnitBuy = getImportField(normRow, [
+            'buy price unit', 'unit buy price', 'buy price', 'buyprice', 'buy rate',
+            'purchase price', 'purchase rate', 'p rate', 'ptr', 'pts', 'cost price',
+            'cost', 'landing price', 'buy', 'rate'
+          ]);
+          const rawPackBuy = getImportField(normRow, [
+            'pack buy price', 'packbuyprice', 'buy price pack', 'strip buy price', 'pack purchase price'
+          ]);
+
+          let buyPrice = Math.max(0, parseImportNumber(rawUnitBuy, 0));
+          let packBuyPrice = Math.max(0, parseImportNumber(rawPackBuy, 0));
+          if (packBuyPrice > 0 && buyPrice <= 0) {
+            buyPrice = calcUnitPrice(packBuyPrice, packSize);
+          } else if (buyPrice > 0 && packBuyPrice <= 0) {
+            packBuyPrice = Number((buyPrice * packSize).toFixed(2));
+          }
+
+          const rawUnitMrp = getImportField(normRow, [
+            'unit mrp', 'unitmrp', 'per unit mrp', 'per tablet mrp'
+          ]);
+          const rawPackMrp = getImportField(normRow, [
+            'pack mrp', 'packmrp', 'strip mrp', 'mrp pack', 'mrp', 'm r p'
+          ]);
+          const rawSellPrice = getImportField(normRow, [
+            'sell price', 'sellprice', 'selling price', 'sale price', 'sale rate',
+            's rate', 'unit price', 'price'
+          ]);
+
+          let unitMrp = Math.max(0, parseImportNumber(rawUnitMrp, 0));
+          let packMrp = Math.max(0, parseImportNumber(rawPackMrp, 0));
+          let sellPrice = Math.max(0, parseImportNumber(rawSellPrice, 0));
+
+          if (packMrp > 0 && unitMrp <= 0) {
+            unitMrp = calcUnitPrice(packMrp, packSize);
+          } else if (unitMrp > 0 && packMrp <= 0) {
+            packMrp = Number((unitMrp * packSize).toFixed(2));
+          }
+          if (sellPrice <= 0 && unitMrp > 0) {
+            sellPrice = unitMrp;
+          }
+          if (unitMrp <= 0 && sellPrice > 0) {
+            unitMrp = sellPrice;
+            packMrp = Number((sellPrice * packSize).toFixed(2));
+          }
+
+          const rawQty = getImportField(normRow, [
+            'quantity units', 'total quantity', 'total units', 'quantity', 'qty',
+            'stock qty', 'stock', 'closing stock', 'bal qty', 'available qty', 'total qty', 'units'
+          ]);
+          const rawPacksCount = getImportField(normRow, [
+            'no of packs', 'packs count', 'packs', 'strips', 'boxes', 'box'
+          ]);
+          let quantity = Math.max(0, Math.round(parseImportNumber(rawQty, 0)));
+          const packsCount = Math.max(0, Math.round(parseImportNumber(rawPacksCount, 0)));
+          if (quantity === 0 && packsCount > 0) {
+            quantity = packsCount * packSize;
+          }
+
+          const rawRx = getImportField(normRow, [
+            'prescription required', 'is prescription required', 'requires prescription',
+            'prescription', 'schedule h', 'rx'
+          ]);
+          const isPrescriptionRequired = ['true', 'yes', 'y', '1', 'rx'].includes(
+            String(rawRx || '').trim().toLowerCase()
+          );
+
+          const warranty = String(getImportField(normRow, ['warranty', 'watts', 'warranty period']) || '').trim();
 
           return {
             id: `import-${Date.now()}-${index}`,
             name,
             model,
             type,
+            packSize,
+            batchNo,
+            expiryDate,
+            manufacturer,
+            supplierName,
+            supplierId: matchedSupplier ? matchedSupplier.id : null,
+            hsnCode,
+            gstRate,
+            composition,
             watts: warranty,
             buyPrice,
+            packBuyPrice,
+            mrp: unitMrp > 0 ? unitMrp : null,
+            packMrp: packMrp > 0 ? packMrp : null,
             sellPrice,
             quantity,
+            isPrescriptionRequired,
             isNew: true,
-            selected: true, // Default selected for import
+            selected: true,
           };
-        }).filter(item => item.name); // Only keep items with a name
+        }).filter(item => item.name);
 
         if (processedItems.length === 0) {
-          showMessage("error", "No valid items found in the file. Please ensure 'Name' column exists.");
+          showMessage("error", "No valid items found in the file. Please ensure a 'Name' or 'Medicine Name' column exists.");
           return;
         }
 
@@ -807,117 +1145,67 @@ export default function ItemsPage() {
     }
 
     setProcessingImport(true);
+    setImportProgress({ processed: 0, total: itemsToProcess.length });
 
     try {
-      // Fetch all existing products to check for duplicates
-      const allProductsRes = await axiosRequest(`${API_URL}?page=1&per_page=1000`);
-      const allProductsData = await allProductsRes.json();
-      let existingProducts = [];
-
-      if (allProductsData && allProductsData.items && Array.isArray(allProductsData.items)) {
-        existingProducts = allProductsData.items;
-      }
-
+      const CHUNK_SIZE = 200;
       let added = 0;
       let updated = 0;
       let skipped = 0;
 
-      for (const importItem of itemsToProcess) {
-        try {
-          // Check if product already exists
-          const existingItem = existingProducts.find(item =>
-            isSameProduct(item, importItem)
-          );
+      for (let start = 0; start < itemsToProcess.length; start += CHUNK_SIZE) {
+        const chunk = itemsToProcess.slice(start, start + CHUNK_SIZE).map((src) => ({
+          name: src.name,
+          model: src.model || "",
+          type: src.type || "",
+          packSize: resolvePackSize(src.type || "", src.packSize || 1),
+          batchNo: src.batchNo || "",
+          expiryDate: src.expiryDate || "",
+          manufacturer: src.manufacturer || "",
+          supplierName: src.supplierName || "",
+          supplierId: src.supplierId ?? null,
+          hsnCode: src.hsnCode || "",
+          gstRate: src.gstRate !== null && src.gstRate !== undefined ? Math.max(0, parseFloat(src.gstRate) || 0) : null,
+          composition: src.composition || "",
+          watts: src.watts || "",
+          buyPrice: Math.max(0, parseFloat(src.buyPrice) || 0),
+          packBuyPrice: Math.max(0, parseFloat(src.packBuyPrice) || 0),
+          sellPrice: Math.max(0, parseFloat(src.sellPrice) || 0),
+          mrp: src.mrp !== null && src.mrp !== undefined && parseFloat(src.mrp) > 0 ? parseFloat(src.mrp) : null,
+          packMrp: src.packMrp !== null && src.packMrp !== undefined && parseFloat(src.packMrp) > 0 ? parseFloat(src.packMrp) : null,
+          quantity: Math.max(0, parseInt(src.quantity, 10) || 0),
+          isPrescriptionRequired: Boolean(src.isPrescriptionRequired),
+        }));
 
-          if (existingItem) {
-            // Check if sell price is 0 or same as existing
-            const importSellPrice = parseFloat(importItem.sellPrice) || 0;
-            const existingSellPrice = parseFloat(existingItem.sellPrice) || 0;
+        const res = await axiosRequest(`${API_URL}/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: chunk }),
+        });
 
-            // If sell price is 0 or matches existing, just add quantity
-            if (importSellPrice === 0 || Math.abs(importSellPrice - existingSellPrice) < 0.01) {
-              // Update quantity only
-              const importQty = parseInt(importItem.quantity) || 0;
-              const currentQty = parseInt(existingItem.quantity) || 0;
-              const newQty = currentQty + importQty;
-
-              const updateRes = await axiosRequest(`${API_URL}/${existingItem.id}`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  name: existingItem.name,
-                  model: existingItem.model || "",
-                  type: existingItem.type || "",
-                  watts: existingItem.watts || "",
-                  buyPrice: existingItem.buyPrice || 0,
-                  sellPrice: existingItem.sellPrice || 0,
-                  quantity: newQty,
-                }),
-              });
-
-              if (updateRes.ok) {
-                updated++;
-              } else {
-                skipped++;
-              }
-            } else {
-              // Different sell price - create as new item
-              const newItem = {
-                name: importItem.name,
-                model: importItem.model || "",
-                type: importItem.type || "",
-                watts: importItem.watts || "",
-                buyPrice: parseFloat(importItem.buyPrice) || 0,
-                sellPrice: importSellPrice,
-                quantity: parseInt(importItem.quantity) || 0,
-              };
-
-              const createRes = await axiosRequest(API_URL, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(newItem),
-              });
-
-              if (createRes.ok) {
-                added++;
-              } else {
-                skipped++;
-              }
-            }
-          } else {
-            // Create new product
-            const newItem = {
-              name: importItem.name,
-              model: importItem.model || "",
-              type: importItem.type || "",
-              watts: importItem.watts || "",
-              buyPrice: parseFloat(importItem.buyPrice) || 0,
-              sellPrice: parseFloat(importItem.sellPrice) || 0,
-              quantity: parseInt(importItem.quantity) || 0,
-            };
-
-            const createRes = await axiosRequest(API_URL, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(newItem),
-            });
-
-            if (createRes.ok) {
-              added++;
-            } else {
-              skipped++;
-            }
+        if (res.ok) {
+          const result = await res.json();
+          added += result.added || 0;
+          updated += result.updated || 0;
+          skipped += result.skipped || 0;
+          if (Array.isArray(result.errors) && result.errors.length > 0) {
+            console.warn("Import chunk row errors:", result.errors);
           }
-        } catch (itemError) {
-          console.error('Error processing item:', itemError);
-          skipped++;
+        } else {
+          skipped += chunk.length;
         }
+
+        setImportProgress({
+          processed: Math.min(start + chunk.length, itemsToProcess.length),
+          total: itemsToProcess.length,
+        });
       }
 
       setImportStats({ added, updated, skipped });
 
-      // Refresh products
-      await loadProducts(currentPage);
+      // Refresh products and notify sync
+      await loadProducts(currentPage, searchRef.current);
+      notifyInventorySync('products_imported');
 
       showMessage("success",
         `Import completed!\n` +
@@ -926,17 +1214,18 @@ export default function ItemsPage() {
         `⏭️ ${skipped} items skipped`
       );
 
-      // Close modal after 3 seconds
-      setTimeout(() => {
-        setShowImportModal(false);
-        setImportedItems([]);
-      }, 3000);
-
+      if (skipped === 0) {
+        setTimeout(() => {
+          setShowImportModal(false);
+          setImportedItems([]);
+        }, 2500);
+      }
     } catch (err) {
       console.error("Import processing error:", err);
       showMessage("error", "Failed to process import: " + err.message);
     } finally {
       setProcessingImport(false);
+      setImportProgress({ processed: 0, total: 0 });
     }
   };
 
@@ -959,23 +1248,13 @@ export default function ItemsPage() {
 
   // ================= PAGINATION FUNCTIONS =================
   const getCurrentPageItems = () => {
-    if (search) {
-      return items.filter(
-        (item) =>
-          item.name?.toLowerCase().includes(search.toLowerCase()) ||
-          item.supplierName?.toLowerCase().includes(search.toLowerCase()) ||
-          item.model?.toLowerCase().includes(search.toLowerCase()) ||
-          item.type?.toLowerCase().includes(search.toLowerCase()) ||
-          String(item.id).includes(search)
-      );
-    }
     return items;
   };
 
   const paginate = (pageNumber) => {
     if (pageNumber > 0 && pageNumber <= totalPages) {
       setCurrentPage(pageNumber);
-      loadProducts(pageNumber);
+      loadProducts(pageNumber, searchRef.current);
     }
   };
 
@@ -983,7 +1262,7 @@ export default function ItemsPage() {
     if (currentPage > 1) {
       const newPage = currentPage - 1;
       setCurrentPage(newPage);
-      loadProducts(newPage);
+      loadProducts(newPage, searchRef.current);
     }
   };
 
@@ -991,19 +1270,12 @@ export default function ItemsPage() {
     if (currentPage < totalPages) {
       const newPage = currentPage + 1;
       setCurrentPage(newPage);
-      loadProducts(newPage);
+      loadProducts(newPage, searchRef.current);
     }
   };
 
   // ================= SEARCH =================
-  const filteredItems = items.filter(
-    (item) =>
-      item.name?.toLowerCase().includes(search.toLowerCase()) ||
-      item.supplierName?.toLowerCase().includes(search.toLowerCase()) ||
-      item.model?.toLowerCase().includes(search.toLowerCase()) ||
-      item.type?.toLowerCase().includes(search.toLowerCase()) ||
-      String(item.id).toLowerCase().includes(search.toLowerCase())
-  );
+  const filteredItems = items;
 
   const currentItems = getCurrentPageItems();
 
@@ -1014,7 +1286,7 @@ export default function ItemsPage() {
     if (currentItems.length === 0) {
       return (
         <div style={cardStyles.emptyState}>
-          {search ? "No products match your search on this page" : "No products found. Click 'Add New' to get started."}
+          {search ? "No products match your search" : "No products found. Click 'Add New' to get started."}
         </div>
       );
     }
@@ -1155,7 +1427,7 @@ export default function ItemsPage() {
       padding: isMobile ? '16px' : '24px',
       borderRadius: '8px',
       width: '95%',
-      maxWidth: isMobile ? '100%' : '900px',
+      maxWidth: isMobile ? '100%' : '1080px',
       maxHeight: '90vh',
       overflow: 'auto',
       border: '1px solid #374151',
@@ -1691,9 +1963,11 @@ export default function ItemsPage() {
             <div style={modalStyles.formGroup}>
               <label style={modalStyles.label}>Medicine Name *</label>
               <input
+                ref={setEditFieldRef('name')}
                 style={modalStyles.input}
                 value={editingItem.name || ""}
                 onChange={(e) => handleEditChange("name", e.target.value)}
+                onKeyDown={(e) => handleEditEnterMove(e, 'batchNo')}
                 placeholder="Enter product name"
               />
             </div>
@@ -1702,15 +1976,18 @@ export default function ItemsPage() {
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Batch Number *</label>
                 <input
+                  ref={setEditFieldRef('batchNo')}
                   style={modalStyles.input}
                   value={editingItem.batchNo || ""}
                   onChange={(e) => handleEditChange("batchNo", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'expiryDate')}
                   placeholder="e.g. AM12345"
                 />
               </div>
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Expiry Date (MM/YYYY) *</label>
                 <input
+                  ref={setEditFieldRef('expiryDate')}
                   style={modalStyles.input}
                   type="text"
                   maxLength={7}
@@ -1721,6 +1998,7 @@ export default function ItemsPage() {
                       : (editingItem.expiryDate || "")
                   }
                   onChange={(e) => handleEditChange("expiryDate", sanitizeExpiryMonthYearInput(e.target.value))}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'model')}
                 />
               </div>
             </div>
@@ -1729,18 +2007,27 @@ export default function ItemsPage() {
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Strength/Dose</label>
                 <input
+                  ref={setEditFieldRef('model')}
                   style={modalStyles.input}
                   value={editingItem.model || ""}
                   onChange={(e) => handleEditChange("model", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'type')}
                   placeholder="e.g. 500mg"
                 />
               </div>
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Medicine Form</label>
                 <select
+                  ref={setEditFieldRef('type')}
                   style={modalStyles.input}
                   value={editingItem.type || ""}
                   onChange={(e) => handleEditChange("type", e.target.value)}
+                  onKeyDown={(e) =>
+                    handleEditEnterMove(
+                      e,
+                      isPackableForm(editingItem.type, editingItem.packSize) ? 'packSize' : 'manufacturer'
+                    )
+                  }
                 >
                   <option value="">Select Form</option>
                   {MEDICINE_FORMS.map((form) => (
@@ -1768,24 +2055,28 @@ export default function ItemsPage() {
                   <div style={{ ...modalStyles.formGroup, marginBottom: 0 }}>
                     <label style={modalStyles.label}>Units per Package (n per strip/pack) *</label>
                     <input
+                      ref={setEditFieldRef('packSize')}
                       style={modalStyles.input}
                       type="number"
                       min="0"
                       step="1"
                       value={editingItem.packSize ?? ""}
                       onChange={(e) => handleEditChange("packSize", e.target.value)}
+                      onKeyDown={(e) => handleEditEnterMove(e, 'packsCount')}
                       placeholder="e.g. 10"
                     />
                   </div>
                   <div style={{ ...modalStyles.formGroup, marginBottom: 0 }}>
                     <label style={modalStyles.label}>No. of Packs (auto-calculates Total Units)</label>
                     <input
+                      ref={setEditFieldRef('packsCount')}
                       style={modalStyles.input}
                       type="number"
                       min="0"
                       step="1"
                       value={editingItem.packsCount ?? ""}
                       onChange={(e) => handleEditChange("packsCount", e.target.value)}
+                      onKeyDown={(e) => handleEditEnterMove(e, 'manufacturer')}
                       placeholder="e.g. 1"
                     />
                   </div>
@@ -1809,18 +2100,22 @@ export default function ItemsPage() {
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Manufacturer</label>
                 <input
+                  ref={setEditFieldRef('manufacturer')}
                   style={modalStyles.input}
                   value={editingItem.manufacturer || ""}
                   onChange={(e) => handleEditChange("manufacturer", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'supplierId')}
                   placeholder="e.g. Cipla"
                 />
               </div>
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>Supplier</label>
                 <select
+                  ref={setEditFieldRef('supplierId')}
                   style={modalStyles.input}
                   value={editingItem.supplierId || ""}
                   onChange={(e) => handleEditChange("supplierId", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'isPrescriptionRequired')}
                 >
                   <option value="">Select Supplier</option>
                   {suppliers.map((sup) => (
@@ -1835,10 +2130,12 @@ export default function ItemsPage() {
             <div style={modalStyles.formGroup}>
               <label style={{ ...modalStyles.label, display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
                 <input
+                  ref={setEditFieldRef('isPrescriptionRequired')}
                   type="checkbox"
                   style={{ marginRight: '8px', width: '18px', height: '18px' }}
                   checked={editingItem.isPrescriptionRequired || false}
                   onChange={(e) => handleEditChange("isPrescriptionRequired", e.target.checked)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'composition')}
                 />
                 Requires Prescription (Schedule H/H1)
               </label>
@@ -1847,9 +2144,11 @@ export default function ItemsPage() {
             <div style={modalStyles.formGroup}>
               <label style={modalStyles.label}>Composition / Generic Name</label>
               <textarea
+                ref={setEditFieldRef('composition')}
                 style={{ ...modalStyles.input, minHeight: isMobile ? '50px' : '60px' }}
                 value={editingItem.composition || ""}
                 onChange={(e) => handleEditChange("composition", e.target.value)}
+                onKeyDown={(e) => handleEditEnterMove(e, 'baseBuyPrice')}
                 placeholder="e.g. Paracetamol 500mg"
               />
             </div>
@@ -1862,12 +2161,14 @@ export default function ItemsPage() {
                     : 'Buy Price (₹)'}
                 </label>
                 <input
+                  ref={setEditFieldRef('baseBuyPrice')}
                   style={modalStyles.input}
                   type="number"
                   min="0"
                   step="0.01"
                   value={editingItem.baseBuyPrice ?? ""}
                   onChange={(e) => handleEditChange("baseBuyPrice", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'gstRate')}
                   placeholder="0.00 (supplier rate)"
                 />
               </div>
@@ -1875,9 +2176,11 @@ export default function ItemsPage() {
               <div style={modalStyles.formGroup}>
                 <label style={modalStyles.label}>GST (%) — added to Buy Price</label>
                 <select
+                  ref={setEditFieldRef('gstRate')}
                   style={modalStyles.input}
                   value={Number(editingItem.gstRate || 0)}
                   onChange={(e) => handleEditChange("gstRate", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'packMrp')}
                 >
                   {GST_RATES.map((g) => (
                     <option key={g.value} value={g.value}>{g.label}</option>
@@ -1928,12 +2231,14 @@ export default function ItemsPage() {
                     : 'MRP (₹)'}
                 </label>
                 <input
+                  ref={setEditFieldRef('packMrp')}
                   style={modalStyles.input}
                   type="number"
                   min="0"
                   step="0.01"
                   value={editingItem.packMrp ?? ""}
                   onChange={(e) => handleEditChange("packMrp", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'sellPrice')}
                   placeholder="0.00 (printed on package)"
                 />
                 {isPackableForm(editingItem.type, editingItem.packSize) && parseFloat(editingItem.packMrp) > 0 && (
@@ -1950,12 +2255,14 @@ export default function ItemsPage() {
                     : 'Sell Price (₹ per Unit)'}
                 </label>
                 <input
+                  ref={setEditFieldRef('sellPrice')}
                   style={modalStyles.input}
                   type="number"
                   min="0"
                   step="0.01"
                   value={editingItem.sellPrice ?? ""}
                   onChange={(e) => handleEditChange("sellPrice", e.target.value)}
+                  onKeyDown={(e) => handleEditEnterMove(e, 'quantity')}
                   placeholder="Auto from MRP ÷ Pack size"
                 />
               </div>
@@ -1968,12 +2275,14 @@ export default function ItemsPage() {
                   : 'Quantity'}
               </label>
               <input
+                ref={setEditFieldRef('quantity')}
                 style={modalStyles.input}
                 type="number"
                 min="0"
                 step="1"
                 value={editingItem.quantity ?? ""}
                 onChange={(e) => handleEditChange("quantity", e.target.value)}
+                onKeyDown={(e) => handleEditEnterMove(e, 'saveBtn')}
                 placeholder="0"
               />
             </div>
@@ -1996,6 +2305,7 @@ export default function ItemsPage() {
                 Cancel
               </button>
               <button
+                ref={setEditFieldRef('saveBtn')}
                 style={{ ...styles.button, ...styles.primaryButton }}
                 onClick={handleEditSave}
                 disabled={saving}
@@ -2045,8 +2355,8 @@ export default function ItemsPage() {
             ) : (
               <>
                 <p style={{ color: '#9ca3af', marginBottom: '15px', fontSize: isMobile ? '12px' : '14px' }}>
-                  Select the items you want to import. Items with the same name, model, type, watts, and buy price will be updated (quantity added).
-                  Items with different sell prices will be created as new items.
+                  Select the items you want to import. Items with the same name, strength, form, batch, and buy price will be updated (quantity added).
+                  Items with different batch or sell prices will be created as new items.
                 </p>
 
                 <div style={{ maxHeight: '400px', overflow: 'auto', WebkitOverflowScrolling: 'touch' }}>
@@ -2062,12 +2372,17 @@ export default function ItemsPage() {
                           />
                         </th>
                         <th style={modalStyles.importTh}>Name</th>
-                        <th style={modalStyles.importTh}>Model</th>
-                        <th style={modalStyles.importTh}>Type</th>
-                        <th style={modalStyles.importTh}>Warranty</th>
+                        <th style={modalStyles.importTh}>Strength</th>
+                        <th style={modalStyles.importTh}>Form</th>
+                        <th style={modalStyles.importTh}>Package</th>
+                        <th style={modalStyles.importTh}>Batch No</th>
+                        <th style={modalStyles.importTh}>Expiry</th>
+                        <th style={modalStyles.importTh}>Manufacturer</th>
+                        <th style={modalStyles.importTh}>Supplier</th>
                         <th style={modalStyles.importTh}>Buy Price</th>
+                        <th style={modalStyles.importTh}>MRP</th>
                         <th style={modalStyles.importTh}>Sell Price</th>
-                        <th style={modalStyles.importTh}>Quantity</th>
+                        <th style={modalStyles.importTh}>Qty</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2084,9 +2399,14 @@ export default function ItemsPage() {
                           <td style={modalStyles.importTd}>{item.name || '-'}</td>
                           <td style={modalStyles.importTd}>{item.model || '-'}</td>
                           <td style={modalStyles.importTd}>{item.type || '-'}</td>
-                          <td style={modalStyles.importTd}>{item.watts || '-'}</td>
-                          <td style={modalStyles.importTd}>₹{item.buyPrice.toFixed(2)}</td>
-                          <td style={modalStyles.importTd}>₹{item.sellPrice.toFixed(2)}</td>
+                          <td style={modalStyles.importTd}>{isPackableForm(item.type, item.packSize) ? `1×${item.packSize}'s` : 'Unit (1)'}</td>
+                          <td style={modalStyles.importTd}>{item.batchNo || '-'}</td>
+                          <td style={modalStyles.importTd}>{item.expiryDate || '-'}</td>
+                          <td style={modalStyles.importTd}>{item.manufacturer || '-'}</td>
+                          <td style={modalStyles.importTd}>{item.supplierName || '-'}</td>
+                          <td style={modalStyles.importTd}>₹{Number(item.buyPrice || 0).toFixed(2)}</td>
+                          <td style={modalStyles.importTd}>₹{Number(item.packMrp || item.mrp || 0).toFixed(2)}</td>
+                          <td style={modalStyles.importTd}>₹{Number(item.sellPrice || 0).toFixed(2)}</td>
                           <td style={modalStyles.importTd}>{item.quantity}</td>
                         </tr>
                       ))}
@@ -2109,7 +2429,9 @@ export default function ItemsPage() {
                     onClick={processImportedItems}
                     disabled={processingImport}
                   >
-                    {processingImport ? 'Processing...' : 'Import Selected Items'}
+                    {processingImport
+                      ? `Processing ${importProgress.processed}/${importProgress.total}...`
+                      : 'Import Selected Items'}
                   </button>
                 </div>
               </>
@@ -2314,14 +2636,38 @@ export default function ItemsPage() {
           <Search size={isMobile ? 14 : 16} style={styles.searchIcon} />
           <input
             type="text"
-            placeholder="Search by ID, name, supplier, strength, form..."
+            placeholder="Search by ID, name, supplier, strength, form, batch..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={styles.searchInput}
+            style={{ ...styles.searchInput, paddingRight: search ? '34px' : '10px' }}
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              title="Clear search"
+              style={{
+                position: 'absolute',
+                right: '8px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                background: 'none',
+                border: 'none',
+                color: '#94a3b8',
+                cursor: 'pointer',
+                padding: '4px',
+                display: 'flex',
+                alignItems: 'center',
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
         <span style={{ color: "#94a3b8", fontSize: isMobile ? "12px" : "13px", textAlign: isMobile ? 'center' : 'left' }}>
-          {filteredItems.length} item(s) on this page
+          {search.trim()
+            ? `${totalItems} matching item(s) found`
+            : `${filteredItems.length} item(s) on this page (${totalItems} total)`}
         </span>
       </div>
 
@@ -2359,7 +2705,7 @@ export default function ItemsPage() {
               {currentItems.length === 0 ? (
                 <tr>
                   <td colSpan="15" style={styles.emptyState}>
-                    {search ? "No products match your search on this page" : "No products found. Click 'Add New' to get started."}
+                    {search ? "No products match your search" : "No products found. Click 'Add New' to get started."}
                   </td>
                 </tr>
               ) : (

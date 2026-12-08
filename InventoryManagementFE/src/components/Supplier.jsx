@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { notifyInventorySync, subscribeInventorySync } from '../utils/inventorySync';
 import {
@@ -96,6 +96,10 @@ const SupplierPage = () => {
   const [existingProducts, setExistingProducts] = useState([]);
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [invoiceSuccessMsg, setInvoiceSuccessMsg] = useState('');
+  const [activeInvMedRow, setActiveInvMedRow] = useState(null);
+  const [activeInvMedIndex, setActiveInvMedIndex] = useState(0);
+  const invoiceFieldRefs = useRef({});
+  const pendingInvoiceFocusRef = useRef(null);
 
   const initialInvoiceState = {
     series: '',
@@ -272,10 +276,141 @@ const SupplierPage = () => {
     };
   };
 
+  const setInvoiceFieldRef = (key) => (el) => {
+    if (el) {
+      invoiceFieldRefs.current[key] = el;
+    } else {
+      delete invoiceFieldRefs.current[key];
+    }
+  };
+
+  const focusInvoiceField = (key) => {
+    const el = invoiceFieldRefs.current[key];
+    if (el) {
+      el.focus();
+      if (typeof el.select === 'function' && el.tagName === 'INPUT' && el.type !== 'date') {
+        el.select();
+      }
+    }
+  };
+
+  const handleInvoiceEnterMove = (e, nextKey, fallbackAction = null) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (nextKey) {
+        focusInvoiceField(nextKey);
+      } else if (fallbackAction) {
+        fallbackAction();
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (showInvoicePopup) {
+      setActiveInvMedRow(null);
+      setActiveInvMedIndex(0);
+      setTimeout(() => {
+        focusInvoiceField('series');
+      }, 0);
+    }
+  }, [showInvoicePopup]);
+
+  useEffect(() => {
+    if (pendingInvoiceFocusRef.current) {
+      const targetKey = pendingInvoiceFocusRef.current;
+      pendingInvoiceFocusRef.current = null;
+      setTimeout(() => {
+        focusInvoiceField(targetKey);
+      }, 0);
+    }
+  }, [currentInvoice.items.length]);
+
+  const getInvoiceMedSuggestions = (query) => {
+    const q = (query || '').trim().toLowerCase();
+    if (!q) return [];
+    return existingProducts
+      .filter((p) =>
+        (p.name && p.name.toLowerCase().includes(q)) ||
+        (p.model && p.model.toLowerCase().includes(q)) ||
+        (p.batchNo && p.batchNo.toLowerCase().includes(q))
+      )
+      .slice(0, 12);
+  };
+
+  const applyMatchedProductToInvoiceRow = (row, matched) => {
+    const matchedType = matched.type || '';
+    const matchedPack = resolvePackSize(matchedType, matched.packSize || 1);
+    const matchedGst = parseFloat(matched.gstRate) || 0;
+    const matchedPackBuyIncl =
+      matched.packBuyPrice !== undefined && matched.packBuyPrice !== null
+        ? parseFloat(matched.packBuyPrice) || 0
+        : (parseFloat(matched.buyPrice) || 0) * matchedPack;
+    const matchedBuyBase = matchedPackBuyIncl > 0
+      ? Number((matchedPackBuyIncl / (1 + matchedGst / 100)).toFixed(2))
+      : 0;
+    const matchedPackMrp =
+      matched.packMrp !== undefined && matched.packMrp !== null
+        ? parseFloat(matched.packMrp) || 0
+        : (parseFloat(matched.mrp || matched.sellPrice) || 0) * matchedPack;
+    const matchedUnitSell =
+      parseFloat(matched.sellPrice) > 0
+        ? parseFloat(matched.sellPrice)
+        : calcUnitPrice(matchedPackMrp, matchedPack);
+
+    row.product_name = matched.name || row.product_name;
+    if (!row.product_type && matchedType) {
+      row.product_type = matchedType;
+    }
+    if (isInvoiceRowPackable(row.product_type || matchedType)) {
+      row.pack_count = row.pack_count || 1;
+      row.quantity = matchedPack;
+    } else {
+      row.pack_count = 1;
+      row.quantity = row.quantity || 1;
+    }
+    if ((!row.gst_rate || row.gst_rate === 0) && matchedGst > 0) {
+      row.gst_rate = matchedGst;
+    }
+    if (!row.purchase_price || row.purchase_price === 0) {
+      row.purchase_price = matchedBuyBase;
+    }
+    if (!row.pack_mrp || row.pack_mrp === 0) {
+      row.pack_mrp = matchedPackMrp;
+    }
+    if (!row.sales_price || row.sales_price === 0) {
+      row.sales_price = matchedUnitSell;
+      row.sell_price_manual = false;
+    }
+    if (!row.batch_no && matched.batchNo) {
+      row.batch_no = matched.batchNo;
+    }
+    if (!row.expiry_date && matched.expiryDate) {
+      row.expiry_date = matched.expiryDate;
+    }
+    if (!row.hsn_code && matched.hsnCode) {
+      row.hsn_code = matched.hsnCode;
+    }
+    return row;
+  };
+
+  const selectInvoiceMedicineProduct = (index, matched) => {
+    setCurrentInvoice(prev => {
+      const updatedItems = [...prev.items];
+      const row = applyMatchedProductToInvoiceRow({ ...updatedItems[index] }, matched);
+      updatedItems[index] = row;
+      return { ...prev, items: updatedItems };
+    });
+    setActiveInvMedRow(null);
+    setActiveInvMedIndex(0);
+    setTimeout(() => {
+      focusInvoiceField(`row-${index}-product_type`);
+    }, 0);
+  };
+
   // Handle invoice item changes (with medicine autocomplete)
   const handleInvoiceItemChange = (index, field, value) => {
     const updatedItems = [...currentInvoice.items];
-    const row = { ...updatedItems[index], [field]: value };
+    let row = { ...updatedItems[index], [field]: value };
 
     if (field === 'product_type') {
       if (isInvoiceRowPackable(value)) {
@@ -310,57 +445,7 @@ const SupplierPage = () => {
         p => p.name && p.name.toLowerCase() === value.toLowerCase().trim()
       );
       if (matched) {
-        const matchedType = matched.type || '';
-        const matchedPack = resolvePackSize(matchedType, matched.packSize || 1);
-        const matchedGst = parseFloat(matched.gstRate) || 0;
-        const matchedPackBuyIncl =
-          matched.packBuyPrice !== undefined && matched.packBuyPrice !== null
-            ? parseFloat(matched.packBuyPrice) || 0
-            : (parseFloat(matched.buyPrice) || 0) * matchedPack;
-        const matchedBuyBase = matchedPackBuyIncl > 0
-          ? Number((matchedPackBuyIncl / (1 + matchedGst / 100)).toFixed(2))
-          : 0;
-        const matchedPackMrp =
-          matched.packMrp !== undefined && matched.packMrp !== null
-            ? parseFloat(matched.packMrp) || 0
-            : (parseFloat(matched.mrp || matched.sellPrice) || 0) * matchedPack;
-        const matchedUnitSell =
-          parseFloat(matched.sellPrice) > 0
-            ? parseFloat(matched.sellPrice)
-            : calcUnitPrice(matchedPackMrp, matchedPack);
-
-        if (!row.product_type && matchedType) {
-          row.product_type = matchedType;
-        }
-        if (isInvoiceRowPackable(row.product_type || matchedType)) {
-          row.pack_count = row.pack_count || 1;
-          row.quantity = matchedPack;
-        } else {
-          row.pack_count = 1;
-          row.quantity = row.quantity || 1;
-        }
-        if ((!row.gst_rate || row.gst_rate === 0) && matchedGst > 0) {
-          row.gst_rate = matchedGst;
-        }
-        if (!row.purchase_price || row.purchase_price === 0) {
-          row.purchase_price = matchedBuyBase;
-        }
-        if (!row.pack_mrp || row.pack_mrp === 0) {
-          row.pack_mrp = matchedPackMrp;
-        }
-        if (!row.sales_price || row.sales_price === 0) {
-          row.sales_price = matchedUnitSell;
-          row.sell_price_manual = false;
-        }
-        if (!row.batch_no && matched.batchNo) {
-          row.batch_no = matched.batchNo;
-        }
-        if (!row.expiry_date && matched.expiryDate) {
-          row.expiry_date = matched.expiryDate;
-        }
-        if (!row.hsn_code && matched.hsnCode) {
-          row.hsn_code = matched.hsnCode;
-        }
+        row = applyMatchedProductToInvoiceRow(row, matched);
       }
     }
 
@@ -451,10 +536,23 @@ const SupplierPage = () => {
     e.preventDefault();
     if (!currentInvoice.invoice_no.trim()) {
       alert('Please enter Invoice Number.');
+      focusInvoiceField('invoice_no');
       return;
     }
-    if (currentInvoice.items.length === 0 || !currentInvoice.items[0].product_name.trim()) {
+    const validItems = currentInvoice.items.filter(
+      (item) => (item.product_name || '').trim() !== ''
+    );
+    if (validItems.length === 0) {
       alert('Please enter at least one medicine item.');
+      focusInvoiceField('row-0-product_name');
+      return;
+    }
+    const invalidPriceIdx = validItems.findIndex(
+      (item) => item.purchase_price === '' || item.purchase_price === null || item.purchase_price === undefined
+    );
+    if (invalidPriceIdx !== -1) {
+      alert(`Please enter Buy Price for "${validItems[invalidPriceIdx].product_name}".`);
+      focusInvoiceField(`row-${invalidPriceIdx}-purchase_price`);
       return;
     }
 
@@ -474,7 +572,7 @@ const SupplierPage = () => {
         other_crdt: parseFloat(currentInvoice.other_crdt) || 0,
         coin_adj: parseFloat(currentInvoice.coin_adj) || 0,
         notes: currentInvoice.notes,
-        items: currentInvoice.items.map(item => {
+        items: validItems.map(item => {
           const m = getInvoiceRowMetrics(item);
           const customSell = parseFloat(item.sales_price);
           return {
@@ -3527,7 +3625,7 @@ const SupplierPage = () => {
             </div>
           </div>
 
-          <form onSubmit={saveInvoiceAndSync}>
+          <form onSubmit={saveInvoiceAndSync} noValidate>
             {/* Invoice Top Details */}
             <div
               style={{
@@ -3544,6 +3642,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Series</label>
                 <input
+                  ref={setInvoiceFieldRef('series')}
                   type="text"
                   placeholder="e.g., A, B, GST, RET"
                   value={currentInvoice.series}
@@ -3553,6 +3652,7 @@ const SupplierPage = () => {
                       series: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'invoice_no')}
                   style={styles.input}
                 />
               </div>
@@ -3560,6 +3660,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Invoice No. *</label>
                 <input
+                  ref={setInvoiceFieldRef('invoice_no')}
                   type="text"
                   required
                   placeholder="e.g., INV-2024-001"
@@ -3570,6 +3671,7 @@ const SupplierPage = () => {
                       invoice_no: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'invoice_date')}
                   style={styles.input}
                 />
               </div>
@@ -3577,6 +3679,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Invoice Date *</label>
                 <input
+                  ref={setInvoiceFieldRef('invoice_date')}
                   type="date"
                   required
                   value={currentInvoice.invoice_date}
@@ -3586,6 +3689,7 @@ const SupplierPage = () => {
                       invoice_date: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'notes')}
                   style={styles.input}
                 />
               </div>
@@ -3593,6 +3697,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Remarks / Notes</label>
                 <input
+                  ref={setInvoiceFieldRef('notes')}
                   type="text"
                   placeholder="Optional notes"
                   value={currentInvoice.notes}
@@ -3602,6 +3707,7 @@ const SupplierPage = () => {
                       notes: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'row-0-product_name')}
                   style={styles.input}
                 />
               </div>
@@ -3624,20 +3730,9 @@ const SupplierPage = () => {
             >
               <span>⚡</span>
               <span>
-                <strong>Inventory Stock Auto-Sync:</strong> Adding this invoice will automatically synchronize all medicine items below with the Pharmacy Inventory stock (updating Quantity, Buy Price, Sales Price, Batch No, Expiry Date, and HSN Code).
+                <strong>Inventory Stock Auto-Sync:</strong> Adding this invoice will automatically synchronize all medicine items below with the Pharmacy Inventory stock (updating Quantity, Buy Price, Sales Price, Batch No, Expiry Date, and HSN Code). Press <strong>Enter</strong> to select and move to the next field.
               </span>
             </div>
-
-            {/* Medicine Autocomplete Datalist */}
-            <datalist id="supplier-med-options">
-              {existingProducts.map((p) => (
-                <option
-                  key={p.id}
-                  value={p.name}
-                  label={`₹${p.buyPrice || 0} Buy | ₹${p.sellPrice || p.mrp || 0} Sell | Batch: ${p.batchNo || 'N/A'}`}
-                />
-              ))}
-            </datalist>
 
             {/* Medicines List Table */}
             <div style={{ marginBottom: "16px" }}>
@@ -3661,7 +3756,11 @@ const SupplierPage = () => {
                 </h3>
                 <button
                   type="button"
-                  onClick={addInvoiceItemRow}
+                  onClick={() => {
+                    const nextIdx = currentInvoice.items.length;
+                    pendingInvoiceFocusRef.current = `row-${nextIdx}-product_name`;
+                    addInvoiceItemRow();
+                  }}
                   style={{
                     backgroundColor: "#2563eb",
                     color: "#fff",
@@ -3683,6 +3782,7 @@ const SupplierPage = () => {
                   border: "1px solid #334155",
                   borderRadius: "8px",
                   backgroundColor: "#0f172a",
+                  minHeight: activeInvMedRow !== null ? "260px" : "auto",
                 }}
               >
                 <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "1420px", tableLayout: "fixed" }}>
@@ -3724,27 +3824,127 @@ const SupplierPage = () => {
                         height: "38px",
                         boxSizing: "border-box",
                       };
+                      const rowSuggestions = activeInvMedRow === index
+                        ? getInvoiceMedSuggestions(item.product_name)
+                        : [];
 
                       return (
                         <tr key={index} style={{ borderBottom: "1px solid #1e293b" }}>
-                          <td style={invCellStyle}>
+                          <td style={{ ...invCellStyle, position: "relative" }}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-product_name`)}
                               type="text"
-                              required
-                              list="supplier-med-options"
-                              placeholder="Type medicine..."
+                              autoComplete="off"
+                              placeholder={index > 0 ? "Medicine or Enter to finish" : "Type medicine..."}
                               value={item.product_name}
-                              onChange={(e) =>
-                                handleInvoiceItemChange(index, "product_name", e.target.value)
-                              }
+                              onChange={(e) => {
+                                handleInvoiceItemChange(index, "product_name", e.target.value);
+                                setActiveInvMedRow(index);
+                                setActiveInvMedIndex(0);
+                              }}
+                              onFocus={() => {
+                                if ((item.product_name || "").trim()) {
+                                  setActiveInvMedRow(index);
+                                }
+                              }}
+                              onBlur={() => {
+                                setTimeout(() => {
+                                  setActiveInvMedRow((prev) => (prev === index ? null : prev));
+                                }, 150);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowDown' && rowSuggestions.length > 0) {
+                                  e.preventDefault();
+                                  setActiveInvMedRow(index);
+                                  setActiveInvMedIndex((prev) => (prev + 1) % rowSuggestions.length);
+                                } else if (e.key === 'ArrowUp' && rowSuggestions.length > 0) {
+                                  e.preventDefault();
+                                  setActiveInvMedRow(index);
+                                  setActiveInvMedIndex((prev) => (prev - 1 + rowSuggestions.length) % rowSuggestions.length);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setActiveInvMedRow(null);
+                                } else if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (activeInvMedRow === index && rowSuggestions.length > 0) {
+                                    const chosen = rowSuggestions[activeInvMedIndex] || rowSuggestions[0];
+                                    selectInvoiceMedicineProduct(index, chosen);
+                                  } else if (!(item.product_name || '').trim() && index > 0) {
+                                    setActiveInvMedRow(null);
+                                    if (index === currentInvoice.items.length - 1) {
+                                      setCurrentInvoice((prev) => ({
+                                        ...prev,
+                                        items: prev.items.filter((_, idx) => idx !== index),
+                                      }));
+                                    }
+                                    focusInvoiceField('discount_percent');
+                                  } else {
+                                    setActiveInvMedRow(null);
+                                    focusInvoiceField(`row-${index}-product_type`);
+                                  }
+                                }
+                              }}
                               style={invInputStyle}
                             />
+                            {activeInvMedRow === index && rowSuggestions.length > 0 && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  top: "48px",
+                                  left: "6px",
+                                  minWidth: "280px",
+                                  maxWidth: "360px",
+                                  maxHeight: "200px",
+                                  overflowY: "auto",
+                                  backgroundColor: "#1e293b",
+                                  border: "1px solid #38bdf8",
+                                  borderRadius: "6px",
+                                  boxShadow: "0 10px 25px rgba(0, 0, 0, 0.5)",
+                                  zIndex: 2000,
+                                }}
+                              >
+                                {rowSuggestions.map((med, sIdx) => {
+                                  const isHighlighted = sIdx === activeInvMedIndex;
+                                  return (
+                                    <div
+                                      key={med.id}
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        selectInvoiceMedicineProduct(index, med);
+                                      }}
+                                      onMouseEnter={() => setActiveInvMedIndex(sIdx)}
+                                      style={{
+                                        padding: "8px 10px",
+                                        cursor: "pointer",
+                                        borderBottom: "1px solid #334155",
+                                        backgroundColor: isHighlighted ? "#0f172a" : "#1e293b",
+                                        borderLeft: isHighlighted ? "3px solid #38bdf8" : "3px solid transparent",
+                                      }}
+                                    >
+                                      <div style={{ fontSize: "12px", fontWeight: "600", color: "#f8fafc" }}>
+                                        {med.name} {med.model ? `(${med.model})` : ""}
+                                      </div>
+                                      <div style={{ fontSize: "10px", color: "#94a3b8", marginTop: "2px" }}>
+                                        Batch: {med.batchNo || "N/A"} | Buy: ₹{med.buyPrice || 0} | Sell: ₹{med.sellPrice || med.mrp || 0}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </td>
                           <td style={invCellStyle}>
                             <select
+                              ref={setInvoiceFieldRef(`row-${index}-product_type`)}
                               value={item.product_type || ""}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "product_type", e.target.value)
+                              }
+                              onKeyDown={(e) =>
+                                handleInvoiceEnterMove(
+                                  e,
+                                  packable ? `row-${index}-pack_count` : `row-${index}-quantity`
+                                )
                               }
                               style={invInputStyle}
                             >
@@ -3761,6 +3961,7 @@ const SupplierPage = () => {
                             {packable ? (
                               <div>
                                 <input
+                                  ref={setInvoiceFieldRef(`row-${index}-pack_count`)}
                                   type="number"
                                   min="0"
                                   step="1"
@@ -3769,6 +3970,7 @@ const SupplierPage = () => {
                                   onChange={(e) =>
                                     handleInvoiceItemChange(index, "pack_count", e.target.value)
                                   }
+                                  onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-quantity`)}
                                   title="Number of packs/strips"
                                   style={invInputStyle}
                                 />
@@ -3784,6 +3986,7 @@ const SupplierPage = () => {
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-quantity`)}
                               type="number"
                               required
                               min="0"
@@ -3793,6 +3996,7 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "quantity", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-free_quantity`)}
                               title={packable ? "Tablets/units per pack" : "Quantity"}
                               style={invInputStyle}
                             />
@@ -3804,6 +4008,7 @@ const SupplierPage = () => {
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-free_quantity`)}
                               type="number"
                               min="0"
                               step="1"
@@ -3812,22 +4017,26 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "free_quantity", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-batch_no`)}
                               style={invInputStyle}
                             />
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-batch_no`)}
                               type="text"
                               placeholder="Batch"
                               value={item.batch_no}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "batch_no", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-expiry_date`)}
                               style={invInputStyle}
                             />
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-expiry_date`)}
                               type="text"
                               maxLength={7}
                               placeholder="MM/YYYY"
@@ -3839,23 +4048,27 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "expiry_date", sanitizeExpiryMonthYearInput(e.target.value))
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-hsn_code`)}
                               title="Expiry in MM/YYYY format"
                               style={invInputStyle}
                             />
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-hsn_code`)}
                               type="text"
                               placeholder="HSN"
                               value={item.hsn_code}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "hsn_code", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-purchase_price`)}
                               style={invInputStyle}
                             />
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-purchase_price`)}
                               type="number"
                               required
                               min="0"
@@ -3865,6 +4078,7 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "purchase_price", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-gst_rate`)}
                               style={invInputStyle}
                             />
                             {Number(item.gst_rate || 0) > 0 && (
@@ -3875,10 +4089,12 @@ const SupplierPage = () => {
                           </td>
                           <td style={invCellStyle}>
                             <select
+                              ref={setInvoiceFieldRef(`row-${index}-gst_rate`)}
                               value={Number(item.gst_rate || 0)}
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "gst_rate", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-pack_mrp`)}
                               style={invInputStyle}
                             >
                               {GST_RATES.map((g) => (
@@ -3888,6 +4104,7 @@ const SupplierPage = () => {
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-pack_mrp`)}
                               type="number"
                               min="0"
                               step="0.01"
@@ -3896,12 +4113,14 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "pack_mrp", e.target.value)
                               }
+                              onKeyDown={(e) => handleInvoiceEnterMove(e, `row-${index}-sales_price`)}
                               title="Printed MRP per pack/unit"
                               style={invInputStyle}
                             />
                           </td>
                           <td style={invCellStyle}>
                             <input
+                              ref={setInvoiceFieldRef(`row-${index}-sales_price`)}
                               type="number"
                               min="0"
                               step="0.01"
@@ -3910,6 +4129,19 @@ const SupplierPage = () => {
                               onChange={(e) =>
                                 handleInvoiceItemChange(index, "sales_price", e.target.value)
                               }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  if (index + 1 < currentInvoice.items.length) {
+                                    focusInvoiceField(`row-${index + 1}-product_name`);
+                                  } else if ((item.product_name || '').trim()) {
+                                    pendingInvoiceFocusRef.current = `row-${index + 1}-product_name`;
+                                    addInvoiceItemRow();
+                                  } else {
+                                    focusInvoiceField('discount_percent');
+                                  }
+                                }
+                              }}
                               style={invInputStyle}
                             />
                             {packable && packMrp > 0 && qtyVal > 0 && (
@@ -3977,6 +4209,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Discount (%)</label>
                 <input
+                  ref={setInvoiceFieldRef('discount_percent')}
                   type="number"
                   min="0"
                   max="100"
@@ -3988,6 +4221,7 @@ const SupplierPage = () => {
                       discount_percent: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'other_crdt')}
                   style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
                 <div style={{ fontSize: "11px", color: "#f59e0b", marginTop: "4px" }}>
@@ -3998,6 +4232,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Other Cr/Dt (₹)</label>
                 <input
+                  ref={setInvoiceFieldRef('other_crdt')}
                   type="number"
                   step="0.01"
                   placeholder="+ / - amount"
@@ -4008,6 +4243,7 @@ const SupplierPage = () => {
                       other_crdt: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'coin_adj')}
                   style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
               </div>
@@ -4015,6 +4251,7 @@ const SupplierPage = () => {
               <div>
                 <label style={styles.label}>Coin Adj. (₹)</label>
                 <input
+                  ref={setInvoiceFieldRef('coin_adj')}
                   type="number"
                   step="0.01"
                   placeholder="Round off"
@@ -4025,6 +4262,7 @@ const SupplierPage = () => {
                       coin_adj: e.target.value,
                     }))
                   }
+                  onKeyDown={(e) => handleInvoiceEnterMove(e, 'submit_btn')}
                   style={{ ...styles.input, height: "42px", boxSizing: "border-box" }}
                 />
               </div>
@@ -4061,6 +4299,7 @@ const SupplierPage = () => {
                 Cancel
               </button>
               <button
+                ref={setInvoiceFieldRef('submit_btn')}
                 type="submit"
                 style={{ ...styles.submitButton, backgroundColor: "#0284c7" }}
                 disabled={savingInvoice}

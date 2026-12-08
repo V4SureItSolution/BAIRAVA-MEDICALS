@@ -8,7 +8,7 @@ import {
 import * as XLSX from "xlsx";
 import { saveAs } from "file-saver";
 import axios from "axios";
-import { parseExpiryDate, formatExpiryMonthYear } from "../utils/medicinePackaging";
+import { parseExpiryDate, formatExpiryMonthYear, isPackableForm } from "../utils/medicinePackaging";
 
 const API_URL = "http://localhost:5000/api/products";
 const ITEMS_PER_PAGE = 9;
@@ -69,22 +69,29 @@ export default function ItemsByTypePage() {
   const loadProducts = async () => {
     setLoading(true);
     try {
-      // Fetch all products (no pagination params to get all for type grouping)
-      const res = await axios.get(`${API_URL}?page=1&per_page=1000`);
-      const data = res.data;
-
-      // Handle different response formats (based on ItemsPage.jsx)
       let productsArray = [];
-      if (data && data.items && Array.isArray(data.items)) {
-        productsArray = data.items;
-      } else if (Array.isArray(data)) {
-        productsArray = data;
-      } else if (data && data.data && Array.isArray(data.data)) {
-        productsArray = data.data;
-      } else {
-        console.warn('Unexpected API response format:', data);
-        productsArray = [];
-      }
+      let pageNum = 1;
+      let totalPagesToFetch = 1;
+
+      do {
+        const res = await axios.get(`${API_URL}?page=${pageNum}&per_page=1000`);
+        const data = res.data;
+
+        if (data && data.items && Array.isArray(data.items)) {
+          productsArray = productsArray.concat(data.items);
+          totalPagesToFetch = data.pages || 1;
+        } else if (Array.isArray(data)) {
+          productsArray = data;
+          break;
+        } else if (data && data.data && Array.isArray(data.data)) {
+          productsArray = data.data;
+          break;
+        } else {
+          console.warn('Unexpected API response format:', data);
+          break;
+        }
+        pageNum += 1;
+      } while (pageNum <= totalPagesToFetch);
 
       // Calculate values for each product and ensure valid items
       const processedItems = productsArray
@@ -265,26 +272,49 @@ export default function ItemsByTypePage() {
         return;
       }
 
-      const exportData = dataToExport.map(item => ({
-        'Name': item.name || '',
-        'Model': item.model || '',
-        'Type': item.type || '',
-        'Watts': item.watts || '',
-        'Buy Price': item.buyPrice || 0,
-        'Sell Price': item.sellPrice || 0,
-        'Quantity': item.quantity || 0,
-        'Profit %': item.profitPercent || '0.00',
-        'Amount': item.amount || '0.00'
-      }));
+      const exportData = dataToExport.map(item => {
+        const packSizeVal = Math.max(1, Number(item.packSize || 1));
+        const unitSell = parseFloat(item.sellPrice || item.mrp || 0);
+        const unitMrp = parseFloat(item.mrp || item.sellPrice || 0);
+        const packMrpVal = item.packMrp ? parseFloat(item.packMrp) : Number((unitMrp * packSizeVal).toFixed(2));
+        const packBuyVal = item.packBuyPrice ? parseFloat(item.packBuyPrice) : Number((parseFloat(item.buyPrice || 0) * packSizeVal).toFixed(2));
+        const packageLabel = isPackableForm(item.type, packSizeVal) ? `1×${packSizeVal}'s` : 'Unit (1)';
+        return {
+          'ID': item.id || '',
+          'Name': item.name || '',
+          'Supplier': item.supplierName || '',
+          'Strength': item.model || '',
+          'Form': item.type || '',
+          'Package': packageLabel,
+          'Batch No': item.batchNo || '',
+          'Expiry': formatExpiryMonthYear(item.expiryDate) || '',
+          'Manufacturer': item.manufacturer || '',
+          'Buy Price (Unit)': parseFloat(item.buyPrice || 0),
+          'Pack Buy Price': packBuyVal,
+          'MRP': packMrpVal,
+          'Sell Price': unitSell,
+          'Qty': Number(item.quantity || 0),
+          'Profit %': Number(parseFloat(item.profitPercent || 0).toFixed(2)),
+          'Total': Number((unitSell * (item.quantity || 0)).toFixed(2))
+        };
+      });
 
       const worksheet = XLSX.utils.json_to_sheet(exportData);
+      for (let r = 1; r <= exportData.length; r++) {
+        const totalCellRef = XLSX.utils.encode_cell({ r, c: 15 });
+        if (worksheet[totalCellRef]) {
+          worksheet[totalCellRef].t = 'n';
+          worksheet[totalCellRef].z = '0.00';
+        }
+      }
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, "Products");
 
       // Auto-size columns
       const wscols = [
-        { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 10 },
-        { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 12 }
+        { wch: 8 }, { wch: 24 }, { wch: 18 }, { wch: 14 }, { wch: 12 },
+        { wch: 12 }, { wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 15 },
+        { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 12 }
       ];
       worksheet['!cols'] = wscols;
 

@@ -247,21 +247,30 @@ def get_products():
             query = query.filter_by(supplier_id=supplier_id)
         if search:
             pattern = f"%{search}%"
-            query = query.filter(
-                db.or_(
-                    Product.name.ilike(pattern),
-                    Product.model.ilike(pattern),
-                    Product.type.ilike(pattern),
-                    Product.batch_no.ilike(pattern),
-                    Product.manufacturer.ilike(pattern),
-                    Product.composition.ilike(pattern),
-                )
-            )
+            search_filters = [
+                Product.name.ilike(pattern),
+                Product.model.ilike(pattern),
+                Product.type.ilike(pattern),
+                Product.batch_no.ilike(pattern),
+                Product.manufacturer.ilike(pattern),
+                Product.composition.ilike(pattern),
+                Product.hsn_code.ilike(pattern),
+                Product.supplier.has(
+                    db.or_(
+                        Supplier.name.ilike(pattern),
+                        Supplier.company.ilike(pattern),
+                    )
+                ),
+            ]
+            if search.isdigit():
+                search_filters.append(Product.id == int(search))
+            query = query.filter(db.or_(*search_filters))
         if min_price is not None:
             query = query.filter(Product.sell_price >= min_price)
         if max_price is not None:
             query = query.filter(Product.sell_price <= max_price)
 
+        query = query.order_by(Product.id.asc())
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)
 
         return jsonify({
@@ -463,6 +472,216 @@ def bulk_create_products():
             "total_created": len(created_products),
             "total_errors": len(errors),
         }), 201 if created_products else 400
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+
+
+# ------------------ BULK IMPORT (UPSERT) PRODUCTS ------------------
+@product_bp.route("/products/import", methods=["POST"])
+def import_products_bulk():
+    """Import a batch of products, merging matching batches/prices or creating new records."""
+    try:
+        data = request.get_json(silent=True) or {}
+        incoming = data.get("items", [])
+
+        if not isinstance(incoming, list) or len(incoming) == 0:
+            return jsonify({"error": "No items provided"}), 400
+
+        def _norm(val):
+            return _clean_str(val).lower()
+
+        all_suppliers = Supplier.query.all()
+        supplier_lookup = {}
+        for sup in all_suppliers:
+            if _norm(sup.company):
+                supplier_lookup[_norm(sup.company)] = sup.id
+            if _norm(sup.name):
+                supplier_lookup.setdefault(_norm(sup.name), sup.id)
+
+        def _find_supplier_id(item_data):
+            sup_id, has_sup = _parse_supplier_id(item_data)
+            if has_sup and sup_id is not None:
+                return sup_id
+            sup_name = _norm(item_data.get("supplierName") or item_data.get("supplier_name"))
+            if not sup_name:
+                return None
+            return supplier_lookup.get(sup_name)
+
+        existing_products = Product.query.order_by(Product.id.asc()).all()
+
+        def _find_match(item_data):
+            t_name = _norm(item_data.get("name"))
+            t_model = _norm(item_data.get("model"))
+            t_type = _norm(item_data.get("type"))
+            t_batch = _norm(item_data.get("batchNo"))
+            t_buy = _parse_float(item_data.get("buyPrice"), 0.0)
+
+            for prod in existing_products:
+                if _norm(prod.name) != t_name:
+                    continue
+                if _norm(prod.model) != t_model or _norm(prod.type) != t_type:
+                    continue
+                p_batch = _norm(prod.batch_no)
+                if t_batch and p_batch and t_batch != p_batch:
+                    continue
+                p_buy = float(prod.buy_price or 0.0)
+                if t_buy > 0 and p_buy > 0 and abs(t_buy - p_buy) >= 0.01:
+                    continue
+                return prod
+            return None
+
+        added = 0
+        updated = 0
+        skipped = 0
+        errors = []
+
+        for idx, item_data in enumerate(incoming):
+            try:
+                if not isinstance(item_data, dict):
+                    skipped += 1
+                    errors.append({"index": idx, "error": "Invalid item format"})
+                    continue
+
+                validation_errors = validate_product_data(item_data, partial=False)
+                if validation_errors:
+                    skipped += 1
+                    errors.append({
+                        "index": idx,
+                        "name": item_data.get("name", ""),
+                        "errors": validation_errors,
+                    })
+                    continue
+
+                sup_id = _find_supplier_id(item_data)
+                match = _find_match(item_data)
+                import_sell = _parse_float(item_data.get("sellPrice"), 0.0)
+
+                if match is not None:
+                    existing_sell = float(match.sell_price or 0.0)
+                    same_sell = (
+                        import_sell == 0
+                        or existing_sell == 0
+                        or abs(import_sell - existing_sell) < 0.01
+                    )
+                else:
+                    same_sell = False
+
+                if match is not None and same_sell:
+                    merged_data = {
+                        "name": _clean_str(item_data.get("name")) or match.name,
+                        "model": _clean_str(item_data.get("model")) or match.model or "",
+                        "type": _clean_str(item_data.get("type")) or match.type or "",
+                        "batchNo": _clean_str(item_data.get("batchNo")) or match.batch_no or "",
+                        "expiryDate": _clean_str(item_data.get("expiryDate")) or match.expiry_date or "",
+                        "manufacturer": _clean_str(item_data.get("manufacturer")) or match.manufacturer or "",
+                        "hsnCode": _clean_str(item_data.get("hsnCode")) or match.hsn_code or "",
+                        "composition": _clean_str(item_data.get("composition")) or match.composition or "",
+                        "gstRate": (
+                            item_data.get("gstRate")
+                            if item_data.get("gstRate") not in (None, "")
+                            else match.gst_rate
+                        ),
+                        "packSize": (
+                            item_data.get("packSize")
+                            if item_data.get("packSize") not in (None, "")
+                            else match.pack_size
+                        ),
+                        "buyPrice": (
+                            _parse_float(item_data.get("buyPrice"), 0.0)
+                            if _parse_float(item_data.get("buyPrice"), 0.0) > 0
+                            else float(match.buy_price or 0.0)
+                        ),
+                        "sellPrice": (
+                            import_sell
+                            if import_sell > 0
+                            else float(match.sell_price or 0.0)
+                        ),
+                        "packBuyPrice": (
+                            item_data.get("packBuyPrice")
+                            if _parse_float(item_data.get("packBuyPrice"), 0.0) > 0
+                            else match.pack_buy_price
+                        ),
+                        "packMrp": (
+                            item_data.get("packMrp")
+                            if _parse_float(item_data.get("packMrp"), 0.0) > 0
+                            else match.pack_mrp
+                        ),
+                        "mrp": (
+                            item_data.get("mrp")
+                            if _parse_float(item_data.get("mrp"), 0.0) > 0
+                            else match.mrp
+                        ),
+                    }
+
+                    match.name = merged_data["name"]
+                    match.model = merged_data["model"]
+                    match.type = merged_data["type"]
+                    match.batch_no = merged_data["batchNo"]
+                    match.expiry_date = merged_data["expiryDate"]
+                    match.manufacturer = merged_data["manufacturer"]
+                    match.hsn_code = merged_data["hsnCode"]
+                    match.composition = merged_data["composition"]
+                    match.gst_rate = _parse_float(merged_data["gstRate"], 0.0)
+                    match.buy_price = merged_data["buyPrice"]
+                    match.sell_price = merged_data["sellPrice"]
+                    match.quantity = int(match.quantity or 0) + _parse_int(item_data.get("quantity"), 0)
+                    if "isPrescriptionRequired" in item_data:
+                        match.is_prescription_required = bool(
+                            item_data.get("isPrescriptionRequired") or match.is_prescription_required
+                        )
+                    if sup_id is not None:
+                        match.supplier_id = sup_id
+
+                    _apply_packaging_and_pricing(match, merged_data)
+                    match.calculate_values()
+                    updated += 1
+                else:
+                    raw_mrp = item_data.get("mrp")
+                    product = Product(
+                        name=_clean_str(item_data.get("name")),
+                        batch_no=_clean_str(item_data.get("batchNo")),
+                        expiry_date=_clean_str(item_data.get("expiryDate")),
+                        manufacturer=_clean_str(item_data.get("manufacturer")),
+                        hsn_code=_clean_str(item_data.get("hsnCode")),
+                        gst_rate=_parse_float(item_data.get("gstRate"), 5.0),
+                        category=_clean_str(item_data.get("category")),
+                        composition=_clean_str(item_data.get("composition")),
+                        model=_clean_str(item_data.get("model")),
+                        type=_clean_str(item_data.get("type")),
+                        buy_price=_parse_float(item_data.get("buyPrice"), 0.0),
+                        sell_price=_parse_float(item_data.get("sellPrice"), 0.0),
+                        mrp=float(raw_mrp) if raw_mrp not in (None, "") else None,
+                        quantity=_parse_int(item_data.get("quantity"), 0),
+                        rack_no=_clean_str(item_data.get("rackNo")) or None,
+                        shelf_no=_clean_str(item_data.get("shelfNo")) or None,
+                        is_prescription_required=bool(item_data.get("isPrescriptionRequired", False)),
+                        storage_conditions=_clean_str(item_data.get("storageConditions")) or None,
+                        reorder_level=_parse_int(item_data.get("reorderLevel"), 10),
+                        supplier_id=sup_id,
+                    )
+                    _apply_packaging_and_pricing(product, item_data)
+                    product.calculate_values()
+                    db.session.add(product)
+                    existing_products.append(product)
+                    added += 1
+            except Exception as item_err:
+                skipped += 1
+                errors.append({
+                    "index": idx,
+                    "name": item_data.get("name", "") if isinstance(item_data, dict) else "",
+                    "error": str(item_err),
+                })
+
+        db.session.commit()
+
+        return jsonify({
+            "added": added,
+            "updated": updated,
+            "skipped": skipped,
+            "errors": errors,
+        }), 200
 
     except Exception as e:
         db.session.rollback()

@@ -81,6 +81,11 @@ const Bill = () => {
   const [, setSavedBillId] = useState(null);
   const [fetchingCustomer, setFetchingCustomer] = useState(false);
 
+  // Keyboard-driven product & batch selection states
+  const [activeSearchIndex, setActiveSearchIndex] = useState(0);
+  const [selectedProductGroup, setSelectedProductGroup] = useState(null);
+  const [activeBatchIndex, setActiveBatchIndex] = useState(0);
+
   // Mobile detection
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   const [showMobileBill, setShowMobileBill] = useState(false);
@@ -109,6 +114,32 @@ const Bill = () => {
   const billPaperRef = useRef(null);
   const downloadLinkRef = useRef(null);
   const searchBoxRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const batchSelectorRef = useRef(null);
+  const batchItemRefs = useRef([]);
+  const searchItemRefs = useRef([]);
+  const quantityInputRefs = useRef({});
+  const pendingFocusQtyIdRef = useRef(null);
+  const barcodeInputRef = useRef(null);
+  const doctorNameRef = useRef(null);
+  const doctorRegNoRef = useRef(null);
+  const patientNameRef = useRef(null);
+  const customerPhoneRef = useRef(null);
+  const patientAgeRef = useRef(null);
+  const patientGenderRef = useRef(null);
+  const customerAddressRef = useRef(null);
+  const paymentMethodRef = useRef(null);
+  const cashReceivedRef = useRef(null);
+  const cardNumberRef = useRef(null);
+  const cardHolderNameRef = useRef(null);
+  const cardTxnIdRef = useRef(null);
+  const upiIdRef = useRef(null);
+  const upiTxnIdRef = useRef(null);
+  const chequeNumberRef = useRef(null);
+  const bankNameRef = useRef(null);
+  const paidAmountRef = useRef(null);
+  const printBtnRef = useRef(null);
+  const pendingFocusPaymentRef = useRef(false);
 
   // Create axios instance with credentials
   const api = axios.create({
@@ -417,7 +448,7 @@ const Bill = () => {
     billPaper: {
       background: '#ffffff',
       color: '#111827',
-      padding: isMobile ? '12px' : '7mm 9mm',
+      padding: isMobile ? '14px' : '8mm 10mm',
       border: '1px solid #cbd5e1',
       boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
       position: 'relative',
@@ -429,41 +460,41 @@ const Bill = () => {
       boxSizing: 'border-box',
       margin: '0 auto',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '10px' : '11px',
-      lineHeight: '1.3',
+      fontSize: isMobile ? '13px' : '15px',
+      lineHeight: '1.45',
     },
     billHeader: {
       textAlign: 'center',
-      marginBottom: '4px',
-      paddingBottom: '2px',
+      marginBottom: '6px',
+      paddingBottom: '4px',
       borderBottom: '1px dashed #333',
     },
     billHeaderH1: {
-      fontSize: isMobile ? '18px' : '22px',
+      fontSize: isMobile ? '22px' : '26px',
       letterSpacing: '0px',
-      marginBottom: '3px',
+      marginBottom: '4px',
       color: '#000',
       fontWeight: 'bold',
       textAlign: 'center',
     },
     billHeaderP: {
-      fontSize: isMobile ? '8px' : '9px',
-      color: '#666',
-      margin: '1px 0',
-      lineHeight: '1.2',
+      fontSize: isMobile ? '11px' : '13px',
+      color: '#333',
+      margin: '2px 0',
+      lineHeight: '1.35',
       textAlign: 'center',
     },
     billInfo: {
-      margin: '4px 0',
-      padding: '4px 0',
+      margin: '6px 0',
+      padding: '6px 0',
       borderTop: '1px dashed #333',
       borderBottom: '1px dashed #333',
     },
     billInfoRow: {
       display: 'flex',
       justifyContent: 'space-between',
-      marginBottom: '2px',
-      fontSize: isMobile ? '9px' : '10px',
+      marginBottom: '4px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     billNumber: {
       fontWeight: 'bold',
@@ -480,7 +511,7 @@ const Bill = () => {
       display: 'flex',
       justifyContent: 'space-between',
       marginBottom: '4px',
-      fontSize: isMobile ? '9px' : '10px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     customerValue: {
       color: '#333',
@@ -499,7 +530,7 @@ const Bill = () => {
       display: 'flex',
       justifyContent: 'space-between',
       marginBottom: '3px',
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '11px' : '13px',
     },
     medicalLabel: {
       fontWeight: 'bold',
@@ -508,7 +539,7 @@ const Bill = () => {
     customerTypeBadge: {
       padding: '2px 6px',
       borderRadius: '3px',
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '11px' : '12px',
       fontWeight: 'bold',
       textTransform: 'uppercase',
     },
@@ -522,71 +553,71 @@ const Bill = () => {
     },
     customerInput: {
       width: '100%',
-      padding: isMobile ? '3px 5px' : '4px 6px',
+      padding: isMobile ? '5px 7px' : '6px 8px',
       marginBottom: '4px',
-      border: '1px solid #ddd',
-      borderRadius: '2px',
+      border: '1px solid #cbd5e1',
+      borderRadius: '3px',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '9px' : '10px',
+      fontSize: isMobile ? '12px' : '14px',
       transition: 'border-color 0.3s',
       boxSizing: 'border-box',
     },
     customerTypeSelect: {
       width: '100%',
-      padding: '4px',
+      padding: '6px',
       marginBottom: '4px',
-      border: '1px solid #ddd',
-      borderRadius: '2px',
+      border: '1px solid #cbd5e1',
+      borderRadius: '3px',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '9px' : '10px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     billItems: {
       margin: '10px 0',
     },
     billItemsHeader: {
       fontWeight: 'bold',
-      padding: '4px 2px',
-      fontSize: isMobile ? '8px' : '9px',
+      padding: '6px 4px',
+      fontSize: isMobile ? '12px' : '14px',
       background: '#f0f0f0',
     },
     billItem: {
-      padding: '4px 2px',
-      fontSize: isMobile ? '8px' : '9px',
+      padding: '6px 4px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     billTable: {
       width: '100%',
       borderCollapse: 'collapse',
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     billTh: {
-      padding: '3px 2px',
+      padding: '6px 4px',
       fontWeight: 'bold',
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '12px' : '14px',
       background: '#f0f0f0',
       borderTop: '1px solid #333',
       borderBottom: '1px solid #333',
       textAlign: 'left',
     },
     billTd: {
-      padding: '3px 2px',
-      fontSize: isMobile ? '8px' : '9px',
+      padding: '6px 4px',
+      fontSize: isMobile ? '12px' : '14px',
       borderBottom: '1px dotted #ccc',
       verticalAlign: 'top',
     },
     billItemEmpty: {
       textAlign: 'center',
       color: '#999',
-      padding: '10px',
+      padding: '12px',
       fontStyle: 'italic',
-      fontSize: isMobile ? '9px' : '10px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     billItemName: {
       display: 'flex',
       flexDirection: 'column',
     },
     billItemSmall: {
-      fontSize: '6px',
-      color: '#666',
+      fontSize: '11px',
+      color: '#555',
     },
     billSummary: {
       margin: '10px 0',
@@ -596,16 +627,16 @@ const Bill = () => {
     summaryRow: {
       display: 'flex',
       justifyContent: 'space-between',
-      marginBottom: '3px',
-      fontSize: isMobile ? '9px' : '10px',
+      marginBottom: '4px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     summaryRowTotal: {
       fontWeight: 'bold',
-      fontSize: isMobile ? '11px' : '12px',
+      fontSize: isMobile ? '14px' : '16px',
       borderTop: '1px dashed #333',
       paddingTop: '6px',
       marginTop: '6px',
-      color: '#333',
+      color: '#111',
     },
     discountSection: {
       margin: '8px 0',
@@ -669,51 +700,51 @@ const Bill = () => {
       marginLeft: '3px',
     },
     paymentSection: {
-      margin: '10px 0',
-      padding: '8px',
+      margin: '12px 0',
+      padding: '10px',
       background: '#f0f0f0',
-      borderRadius: '2px',
+      borderRadius: '4px',
       border: '1px solid #ddd',
-      fontSize: isMobile ? '9px' : '10px',
+      fontSize: isMobile ? '12px' : '14px',
     },
     paymentRow: {
       display: 'flex',
       justifyContent: 'space-between',
-      marginBottom: '4px',
+      marginBottom: '6px',
       alignItems: 'center',
     },
     paymentSelect: {
-      padding: '4px',
-      width: isMobile ? '80px' : '100px',
-      border: '1px solid #ddd',
-      borderRadius: '2px',
+      padding: '5px 6px',
+      width: isMobile ? '100px' : '125px',
+      border: '1px solid #ccc',
+      borderRadius: '3px',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '12px' : '13px',
     },
     paymentInput: {
-      width: isMobile ? '60px' : '80px',
-      padding: '3px',
-      border: '1px solid #ddd',
-      borderRadius: '2px',
+      width: isMobile ? '80px' : '105px',
+      padding: '5px 6px',
+      border: '1px solid #ccc',
+      borderRadius: '3px',
       textAlign: 'right',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '12px' : '13px',
     },
     paymentDetails: {
       marginTop: '8px',
-      padding: '6px',
+      padding: '8px',
       background: 'white',
-      borderRadius: '2px',
+      borderRadius: '3px',
       border: '1px solid #ccc',
     },
     paymentDetailsInput: {
       width: '100%',
-      padding: '4px',
-      marginBottom: '4px',
-      border: '1px solid #ddd',
-      borderRadius: '2px',
+      padding: '6px 8px',
+      marginBottom: '6px',
+      border: '1px solid #ccc',
+      borderRadius: '3px',
       fontFamily: "'Courier New', monospace",
-      fontSize: isMobile ? '8px' : '9px',
+      fontSize: isMobile ? '12px' : '13px',
       boxSizing: 'border-box',
     },
     billFooter: {
@@ -721,11 +752,11 @@ const Bill = () => {
       marginTop: '15px',
       paddingTop: '10px',
       borderTop: '1px dashed #333',
-      fontSize: isMobile ? '7px' : '8px',
+      fontSize: isMobile ? '11px' : '13px',
     },
     billFooterP: {
       marginBottom: '2px',
-      color: '#666',
+      color: '#333',
     },
     actionButtons: {
       display: 'grid',
@@ -954,18 +985,94 @@ const Bill = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const groupSearchResults = (results) => {
+    const groupsMap = new Map();
+    (Array.isArray(results) ? results : []).forEach((item) => {
+      const key = [
+        (item.name || '').trim().toLowerCase(),
+        (item.model || '').trim().toLowerCase(),
+        (item.type || '').trim().toLowerCase(),
+      ].join('||');
+      if (!groupsMap.has(key)) {
+        groupsMap.set(key, {
+          key,
+          name: item.name,
+          model: item.model || '',
+          type: item.type || '',
+          packSize: item.packSize || 1,
+          batches: [],
+          totalStock: 0,
+        });
+      }
+      const group = groupsMap.get(key);
+      group.batches.push(item);
+      group.totalStock += Number(item.quantity || 0);
+    });
+    return Array.from(groupsMap.values());
+  };
+
+  const groupedSearchResults = groupSearchResults(searchResults);
+
   // Search products with debounce
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     const delayDebounce = setTimeout(() => {
-      if (searchQuery.length >= 2) {
-        searchProducts();
+      if (searchQuery.trim().length >= 1) {
+        searchProducts(searchQuery.trim());
       } else {
         setSearchResults([]);
+        setActiveSearchIndex(0);
       }
-    }, 500);
+    }, 200);
     return () => clearTimeout(delayDebounce);
   }, [searchQuery]);
+
+  // Focus batch selector automatically when a product is selected
+  useEffect(() => {
+    if (selectedProductGroup) {
+      setActiveBatchIndex(0);
+      setTimeout(() => {
+        batchSelectorRef.current?.focus();
+      }, 0);
+    }
+  }, [selectedProductGroup]);
+
+  // Scroll highlighted product / batch into view during keyboard navigation
+  useEffect(() => {
+    const el = searchItemRefs.current[activeSearchIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeSearchIndex]);
+
+  useEffect(() => {
+    const el = batchItemRefs.current[activeBatchIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeBatchIndex]);
+
+  // Focus & select the newly added item's quantity input after render
+  useEffect(() => {
+    if (pendingFocusQtyIdRef.current !== null) {
+      const targetInput = quantityInputRefs.current[pendingFocusQtyIdRef.current];
+      if (targetInput) {
+        targetInput.focus();
+        targetInput.select();
+        pendingFocusQtyIdRef.current = null;
+      }
+    }
+  }, [selectedProducts]);
+
+  // Focus payment method if mobile bill panel was just toggled open via Enter
+  useEffect(() => {
+    if (pendingFocusPaymentRef.current && (!isMobile || showMobileBill)) {
+      pendingFocusPaymentRef.current = false;
+      setTimeout(() => {
+        paymentMethodRef.current?.focus();
+      }, 0);
+    }
+  }, [isMobile, showMobileBill]);
 
   // Update payment status when paid amount changes
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1137,6 +1244,25 @@ const Bill = () => {
         #billPaper button {
           display: block;
         }
+        #billPaper table,
+        #billPaper table thead,
+        #billPaper table tbody,
+        #billPaper table tfoot,
+        #billPaper table tr,
+        #billPaper table tr:hover,
+        #billPaper table tbody tr:hover,
+        #billPaper table tbody tr:nth-child(even),
+        #billPaper table th,
+        #billPaper table td,
+        #billPaper table tr:hover td {
+          background-color: #ffffff !important;
+          color: #111827 !important;
+        }
+        #billPaper input,
+        #billPaper select {
+          background-color: #ffffff !important;
+          color: #111827 !important;
+        }
       }
     `;
     document.head.appendChild(style);
@@ -1266,18 +1392,25 @@ const Bill = () => {
   }, [customerPhone]);
 
   // Search products API call
-  const searchProducts = async () => {
-    if (!isAuthenticated) return;
+  const searchProducts = async (overrideQuery = null) => {
+    if (!isAuthenticated) return [];
+    const q = (overrideQuery !== null ? overrideQuery : searchQuery).trim();
+    if (!q) {
+      setSearchResults([]);
+      return [];
+    }
 
     setSearchLoading(true);
     setError('');
 
     try {
-      const response = await api.get(`/billing/search-products?q=${encodeURIComponent(searchQuery)}`);
+      const response = await api.get(`/billing/search-products?q=${encodeURIComponent(q)}`);
       console.log("Search Response:", response.data);
       const results = Array.isArray(response.data) ? response.data : [];
       setSearchResults(results);
+      setActiveSearchIndex(0);
       console.log("searchResults after set:", results);
+      return results;
     } catch (err) {
       console.error('Search error:', err);
       if (err.response?.status === 401) {
@@ -1286,8 +1419,77 @@ const Bill = () => {
         setError(err.response?.data?.error || 'Failed to search products');
       }
       setSearchResults([]);
+      return [];
     } finally {
       setSearchLoading(false);
+    }
+  };
+
+  // Select a grouped product to display its batches
+  const handleSelectProductGroup = (group) => {
+    if (!group || !Array.isArray(group.batches) || group.batches.length === 0) return;
+    setSelectedProductGroup(group);
+    setActiveBatchIndex(0);
+    setSearchResults([]);
+    setSearchQuery('');
+  };
+
+  // Select a specific batch, add to bill, and move focus to its quantity input
+  const handleSelectBatch = (batch) => {
+    if (!batch) return;
+    pendingFocusQtyIdRef.current = batch.id;
+    addProductToBill(batch);
+    setSelectedProductGroup(null);
+    setActiveBatchIndex(0);
+    // Fallback focus if item was already at max stock and selectedProducts didn't re-render
+    setTimeout(() => {
+      if (pendingFocusQtyIdRef.current === batch.id) {
+        const existingInput = quantityInputRefs.current[batch.id];
+        if (existingInput) {
+          existingInput.focus();
+          existingInput.select();
+          pendingFocusQtyIdRef.current = null;
+        }
+      }
+    }, 50);
+  };
+
+  // Helper for Enter-key field navigation
+  const moveFocusOnEnter = (e, nextRef, fallbackAction = null) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (nextRef && nextRef.current) {
+        nextRef.current.focus();
+        if (typeof nextRef.current.select === 'function' && nextRef.current.tagName === 'INPUT') {
+          nextRef.current.select();
+        }
+      } else if (fallbackAction) {
+        fallbackAction();
+      }
+    }
+  };
+
+  const focusPaymentSection = () => {
+    if (isMobile && !showMobileBill) {
+      pendingFocusPaymentRef.current = true;
+      setShowMobileBill(true);
+    } else {
+      paymentMethodRef.current?.focus();
+    }
+  };
+
+  const getNextAfterPaymentMethodRef = () => {
+    switch (paymentMethod) {
+      case 'cash':
+        return cashReceivedRef;
+      case 'card':
+        return cardNumberRef;
+      case 'upi':
+        return upiIdRef;
+      case 'cheque':
+        return chequeNumberRef;
+      default:
+        return paidAmountRef;
     }
   };
 
@@ -1301,6 +1503,9 @@ const Bill = () => {
 
     try {
       const response = await api.get(`/billing/product/barcode/${barcode}`);
+      if (response.data && response.data.id) {
+        pendingFocusQtyIdRef.current = response.data.id;
+      }
       addProductToBill(response.data);
       setBarcode('');
     } catch (err) {
@@ -1678,8 +1883,8 @@ const Bill = () => {
               padding: 0;
               width: 200mm;
               font-family: 'Courier New', monospace;
-              font-size: 11px;
-              line-height: 1.3;
+              font-size: 14px;
+              line-height: 1.4;
               background: white;
             }
             
@@ -1695,7 +1900,7 @@ const Bill = () => {
             
             .bill-header {
               text-align: center;
-              margin-bottom: 4px;
+              margin-bottom: 6px;
             }
             .bill-logo {
               max-width: 120px;
@@ -1704,9 +1909,9 @@ const Bill = () => {
               object-fit: contain;
             }
             .bill-header h1 {
-              font-size: 22px;
+              font-size: 26px;
               letter-spacing: 0px;
-              margin-bottom: 3px;
+              margin-bottom: 4px;
               color: #000;
               font-weight: bold;
               text-align: center;
@@ -1717,29 +1922,29 @@ const Bill = () => {
             }
             
             .bill-header .owner {
-              font-size: 10px;
+              font-size: 13px;
               font-weight: bold;
               color: #333;
               margin: 2px 0;
             }
             
             .bill-header p {
-              font-size: 9px;
-              color: #666;
-              margin: 1px 0;
-              line-height: 1.2;
+              font-size: 12px;
+              color: #333;
+              margin: 2px 0;
+              line-height: 1.3;
             }
             
             .bill-info {
-              margin: 4px 0;
-              padding: 4px 0;
+              margin: 6px 0;
+              padding: 5px 0;
             }
             
             .bill-info-row {
               display: flex;
               justify-content: space-between;
-              margin-bottom: 2px;
-              font-size: 10px;
+              margin-bottom: 3px;
+              font-size: 13px;
             }
             
             .bill-number {
@@ -1759,7 +1964,7 @@ const Bill = () => {
               display: flex;
               justify-content: space-between;
               margin-bottom: 4px;
-              font-size: 10px;
+              font-size: 13px;
             }
             
             .customer-label {
@@ -1776,7 +1981,7 @@ const Bill = () => {
             .customer-type-badge {
               padding: 2px 6px;
               border-radius: 3px;
-              font-size: 9px;
+              font-size: 11px;
               font-weight: bold;
               text-transform: uppercase;
             }
@@ -1798,23 +2003,23 @@ const Bill = () => {
             .bill-items table {
               width: 100%;
               border-collapse: collapse;
-              font-size: 9px;
+              font-size: 13px;
             }
             
             .bill-items th {
               font-weight: bold;
-              padding: 3px 2px;
+              padding: 5px 4px;
               border-top: 1px solid #000;
               border-bottom: 1px solid #000;
               background: #f0f0f0;
               text-align: left;
-              font-size: 9px;
+              font-size: 13px;
             }
             
             .bill-items td {
-              padding: 3px 2px;
+              padding: 5px 4px;
               border-bottom: 1px dotted #ccc;
-              font-size: 9px;
+              font-size: 13px;
               vertical-align: top;
             }
             
@@ -1827,9 +2032,9 @@ const Bill = () => {
             .bill-item-empty {
               text-align: center;
               color: #999;
-              padding: 10px;
+              padding: 12px;
               font-style: italic;
-              font-size: 10px;
+              font-size: 13px;
             }
             
             .bill-item-name {
@@ -1838,8 +2043,8 @@ const Bill = () => {
             }
             
             .bill-item-small {
-              font-size: 7px;
-              color: #666;
+              font-size: 11px;
+              color: #555;
             }
             
             .bill-summary {
@@ -1851,17 +2056,17 @@ const Bill = () => {
             .summary-row {
               display: flex;
               justify-content: space-between;
-              margin-bottom: 3px;
-              font-size: 10px;
+              margin-bottom: 4px;
+              font-size: 13px;
             }
             
             .summary-row-total {
               font-weight: bold;
-              font-size: 12px;
+              font-size: 15px;
               border-top: 1px dashed #000;
               padding-top: 6px;
               margin-top: 6px;
-              color: #333;
+              color: #111;
             }
             
             .payment-section {
@@ -1870,7 +2075,7 @@ const Bill = () => {
               background: #f0f0f0;
               border-radius: 2px;
               border: 1px solid #ddd;
-              font-size: 10px;
+              font-size: 13px;
             }
             
             .payment-row {
@@ -1885,35 +2090,35 @@ const Bill = () => {
               margin-top: 15px;
               padding-top: 10px;
               border-top: none;
-              font-size: 8px;
+              font-size: 12px;
             }
             
             .bill-footer p {
               margin-bottom: 2px;
-              color: #666;
+              color: #333;
             }
             
             .change-amount {
               font-weight: bold;
               color: ${paidAmount >= total ? '#28a745' : '#dc3545'};
-              font-size: 10px;
+              font-size: 13px;
             }
             
             .created-by {
               margin-top: 8px;
               padding-top: 5px;
               border-top: 1px dotted #ccc;
-              font-size: 8px;
+              font-size: 11px;
               text-align: center;
-              color: #666;
+              color: #555;
             }
           </style>
         </head>
         <body>
           <div id="billPaper">
             <div class="bill-header">
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:9px;margin-bottom:4px;border-bottom:1px solid #333;padding-bottom:3px;">
-                <span style="font-weight:bold;text-decoration:underline;font-size:10px;">CASH BILL</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-bottom:4px;border-bottom:1px solid #333;padding-bottom:4px;">
+                <span style="font-weight:bold;text-decoration:underline;font-size:14px;">CASH BILL</span>
                 ${shopDetails.phone ? `<span style="font-weight:bold;">Mob: ${shopDetails.phone}</span>` : ''}
               </div>
               <h1>${shopDetails.name}</h1>
@@ -1996,7 +2201,7 @@ const Bill = () => {
                     <th>Batch</th>
                     <th>Expiry</th>
                     <th style="text-align:right">MRP</th>
-                    <th style="text-align:right">Amount<br/><span style="font-size:8px;font-weight:normal">Rs.&nbsp;&nbsp;&nbsp;&nbsp;P.</span></th>
+                    <th style="text-align:right">Amount<br/><span style="font-size:11px;font-weight:normal">Rs.&nbsp;&nbsp;&nbsp;&nbsp;P.</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2011,8 +2216,8 @@ const Bill = () => {
                           ${product.model ? `<small class="bill-item-small">${product.model}</small>` : ''}
                         </div>
                       </td>
-                      <td style="font-size:7px">${product.batchNo || ''}</td>
-                      <td style="font-size:7px">${product.expiryDate || ''}</td>
+                      <td style="font-size:12px">${product.batchNo || ''}</td>
+                      <td style="font-size:12px">${product.expiryDate || ''}</td>
                       <td style="text-align:right">${product.mrp ? Number(product.mrp).toFixed(2) : Number(product.sellPrice || 0).toFixed(2)}</td>
                       <td style="text-align:right">₹${product.total.toFixed(2)}</td>
                     </tr>
@@ -2093,14 +2298,14 @@ const Bill = () => {
             </div>
             
             <div class="bill-footer">
-              <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid #333; font-size: 9px; text-align: left;">
+              <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid #333; font-size: 12px; text-align: left;">
                 <div>
                   <p style="margin: 0 0 2px 0;"><strong>Mobile:</strong> ${shopDetails.phone || defaultShopDetails.phone}</p>
                 </div>
                 <div style="text-align: right; display: flex; flex-direction: column; align-items: flex-end;">
-                  <div style="border-top: 1px dotted #333; width: 105px; margin-bottom: 3px;"></div>
+                  <div style="border-top: 1px dotted #333; width: 115px; margin-bottom: 3px;"></div>
                   <strong style="line-height: 1.2;">Signature</strong>
-                  <div style="font-size: 8px; color: #444; margin-top: 2px; letter-spacing: 0.2px;">Reg. No: 56700/A1</div>
+                  <div style="font-size: 11px; color: #444; margin-top: 2px; letter-spacing: 0.2px;">Reg. No: 56700/A1</div>
                 </div>
               </div>
               <p style="margin-top: 8px;">Thank you for your purchase!</p>
@@ -2195,8 +2400,8 @@ const Bill = () => {
                   padding: 0;
                   width: 200mm;
                   font-family: 'Courier New', monospace;
-                  font-size: 11px;
-                  line-height: 1.3;
+                  font-size: 14px;
+                  line-height: 1.4;
                   background: white;
                 }
                 
@@ -2205,7 +2410,7 @@ const Bill = () => {
                   max-width: 100%;
                   min-height: 138mm;
                   margin: 0 auto;
-                  padding: 5mm 7mm;
+                  padding: 6mm 8mm;
                   background: white;
                   border: none;
                   box-sizing: border-box;
@@ -2213,13 +2418,13 @@ const Bill = () => {
                 
                 .bill-header {
                   text-align: center;
-                  margin-bottom: 4px;
+                  margin-bottom: 6px;
                   padding-bottom: 0px;
                   border-bottom: none !important;
                 }
                 
                 .bill-header h1 {
-                  font-size: 22px !important;
+                  font-size: 26px !important;
                   font-weight: bold !important;
                   letter-spacing: 0px !important;
                   color: #000 !important;
@@ -2231,8 +2436,8 @@ const Bill = () => {
                 }
                 
                 .bill-info {
-                  margin: 4px 0 !important;
-                  padding: 2px 0 !important;
+                  margin: 6px 0 !important;
+                  padding: 4px 0 !important;
                 }
                 
                 .customer-section {
@@ -2245,13 +2450,13 @@ const Bill = () => {
                   display: flex;
                   justify-content: space-between;
                   margin-bottom: 3px;
-                  font-size: 10px;
+                  font-size: 13px;
                 }
                 
                 .customer-type-badge {
                   padding: 2px 6px;
                   border-radius: 3px;
-                  font-size: 9px;
+                  font-size: 11px;
                   font-weight: bold;
                 }
                 
@@ -2268,22 +2473,22 @@ const Bill = () => {
                 .bill-items table {
                   width: 100%;
                   border-collapse: collapse;
-                  font-size: 9px;
+                  font-size: 13px;
                 }
                 
                 .bill-items th {
                   font-weight: bold;
-                  padding: 3px 2px;
+                  padding: 5px 4px;
                   border-top: 1px solid #000 !important;
                   border-bottom: 1px solid #000 !important;
                   text-align: left;
-                  font-size: 9px;
+                  font-size: 13px;
                 }
                 
                 .bill-items td {
-                  padding: 3px 2px;
+                  padding: 5px 4px;
                   border-bottom: 1px dotted #000 !important;
-                  font-size: 9px;
+                  font-size: 13px;
                   vertical-align: top;
                 }
                 
@@ -2302,13 +2507,13 @@ const Bill = () => {
                 .summary-row {
                   display: flex;
                   justify-content: space-between;
-                  margin-bottom: 3px;
-                  font-size: 10px;
+                  margin-bottom: 4px;
+                  font-size: 13px;
                 }
                 
                 .summary-row-total {
                   font-weight: bold;
-                  font-size: 12px;
+                  font-size: 15px;
                   border-top: 1px dashed #000 !important;
                   padding-top: 6px;
                   margin-top: 6px;
@@ -2319,14 +2524,14 @@ const Bill = () => {
                   margin-top: 15px;
                   padding-top: 10px;
                   border-top: none !important;
-                  font-size: 8px;
+                  font-size: 12px;
                 }
                 
                 .created-by {
                   margin-top: 8px;
                   padding-top: 5px;
                   border-top: 1px dotted #000 !important;
-                  font-size: 8px;
+                  font-size: 11px;
                   text-align: center;
                 }
                 
@@ -2450,6 +2655,9 @@ const Bill = () => {
     setSelectedProducts([]);
     setSearchQuery('');
     setSearchResults([]);
+    setSelectedProductGroup(null);
+    setActiveSearchIndex(0);
+    setActiveBatchIndex(0);
     setBarcode('');
     setShowMobileBill(false);
     setCustomerName('Walk-in Customer');
@@ -2490,6 +2698,9 @@ const Bill = () => {
     setSavedBillId(null);
     updateDateTime();
     generateBillNumber();
+    setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 0);
   };
 
   // Clear bill
@@ -2507,7 +2718,12 @@ const Bill = () => {
   // Handle key press for barcode
   const handleBarcodeKeyPress = (e) => {
     if (e.key === 'Enter') {
-      getProductByBarcode();
+      e.preventDefault();
+      if (barcode.trim()) {
+        getProductByBarcode();
+      } else {
+        doctorNameRef.current?.focus();
+      }
     }
   };
 
@@ -2539,7 +2755,7 @@ const Bill = () => {
     changeAmount: {
       fontWeight: 'bold',
       color: paidAmount >= total ? '#28a745' : '#dc3545',
-      fontSize: '10px',
+      fontSize: '14px',
     },
     zeroQuantity: {
       opacity: 0.65,
@@ -2619,15 +2835,51 @@ const Bill = () => {
         {/* Product Search - Dark theme aligned */}
         <div style={{ ...baseStyles.searchSection, border: '1px solid #3b82f6', background: '#0f172a' }}>
           <div style={baseStyles.searchBox} ref={searchBoxRef}>
-            <label style={{ ...baseStyles.searchLabel, fontSize: isMobile ? '13px' : '15px', color: '#60a5fa' }}>🔍 Search Products:</label>
+            <label style={{ ...baseStyles.searchLabel, fontSize: isMobile ? '13px' : '15px', color: '#60a5fa' }}>
+              🔍 Search Products (↑/↓ &amp; Enter to select, Enter when empty for Patient Details):
+            </label>
             <input
+              ref={searchInputRef}
               type="text"
               style={{ ...baseStyles.searchInput, borderColor: '#3b82f6' }}
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                if (e.target.value.length < 2) {
+                if (selectedProductGroup) {
+                  setSelectedProductGroup(null);
+                }
+                if (e.target.value.trim().length < 1) {
                   setSearchResults([]);
+                  setActiveSearchIndex(0);
+                }
+              }}
+              onKeyDown={async (e) => {
+                if (e.key === 'ArrowDown' && groupedSearchResults.length > 0) {
+                  e.preventDefault();
+                  setActiveSearchIndex((prev) => (prev + 1) % groupedSearchResults.length);
+                } else if (e.key === 'ArrowUp' && groupedSearchResults.length > 0) {
+                  e.preventDefault();
+                  setActiveSearchIndex((prev) => (prev - 1 + groupedSearchResults.length) % groupedSearchResults.length);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSearchResults([]);
+                  setSelectedProductGroup(null);
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (groupedSearchResults.length > 0) {
+                    const targetGroup = groupedSearchResults[activeSearchIndex] || groupedSearchResults[0];
+                    handleSelectProductGroup(targetGroup);
+                  } else if (searchQuery.trim().length >= 1) {
+                    const freshResults = await searchProducts(searchQuery.trim());
+                    const freshGroups = groupSearchResults(freshResults);
+                    if (freshGroups.length > 0) {
+                      handleSelectProductGroup(freshGroups[0]);
+                    }
+                  } else if (selectedProductGroup) {
+                    batchSelectorRef.current?.focus();
+                  } else {
+                    doctorNameRef.current?.focus();
+                  }
                 }
               }}
               placeholder="Type product name or model..."
@@ -2638,48 +2890,170 @@ const Bill = () => {
             />
             {searchLoading && <div style={baseStyles.searchLoading}>Searching...</div>}
 
-            {/* Search Results Dropdown */}
-            {searchResults.length > 0 && searchQuery.length >= 2 && (
+            {/* Search Results Dropdown (Grouped by Product) */}
+            {groupedSearchResults.length > 0 && searchQuery.trim().length >= 1 && (
               <div style={baseStyles.searchResults}>
-                {(Array.isArray(searchResults) ? searchResults : []).map(product => (
-                  <div
-                    key={product.id}
-                    style={{
-                      ...baseStyles.searchResultItem,
-                      background: '#1e293b',
-                    }}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      addProductToBill(product);
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.background = '#334155'}
-                    onMouseLeave={(e) => e.currentTarget.style.background = '#1e293b'}
-                  >
-                    <div style={baseStyles.resultInfo}>
-                      <div style={baseStyles.resultName}>
-                        {product.name}
-                        {product.type ? (
-                          <span style={{ fontSize: '11px', fontWeight: '500', color: '#38bdf8', marginLeft: '6px' }}>
-                            ({product.type}{Number(product.packSize || 1) > 1 ? ` 1×${product.packSize}'s` : ''})
-                          </span>
-                        ) : null}
+                {groupedSearchResults.map((group, idx) => {
+                  const isActive = idx === activeSearchIndex;
+                  const firstBatch = group.batches[0] || {};
+                  return (
+                    <div
+                      key={group.key}
+                      ref={(el) => { searchItemRefs.current[idx] = el; }}
+                      style={{
+                        ...baseStyles.searchResultItem,
+                        background: isActive ? '#334155' : '#1e293b',
+                        borderLeft: isActive ? '4px solid #38bdf8' : '4px solid transparent',
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectProductGroup(group);
+                      }}
+                      onMouseEnter={() => setActiveSearchIndex(idx)}
+                    >
+                      <div style={baseStyles.resultInfo}>
+                        <div style={baseStyles.resultName}>
+                          {group.name}
+                          {group.type ? (
+                            <span style={{ fontSize: '11px', fontWeight: '500', color: '#38bdf8', marginLeft: '6px' }}>
+                              ({group.type}{Number(group.packSize || 1) > 1 ? ` 1×${group.packSize}'s` : ''})
+                            </span>
+                          ) : null}
+                        </div>
+                        <div style={baseStyles.resultDetails}>
+                          {group.model && `${group.model} | `}
+                          {group.batches.length} {group.batches.length === 1 ? 'batch' : 'batches'} | Total Stock: {group.totalStock}
+                        </div>
                       </div>
-                      <div style={baseStyles.resultDetails}>
-                        {product.model && `${product.model} | `}Batch: {product.batchNo || 'N/A'} | Exp: {product.expiryDate || 'N/A'} | Stock: {product.quantity}
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={baseStyles.resultPrice}>
+                          ₹{Number(firstBatch.mrp || firstBatch.sellPrice || 0).toFixed(2)}
+                          {Number(firstBatch.packSize || 1) > 1 ? <span style={{ fontSize: '10px', fontWeight: 'normal' }}>/unit</span> : null}
+                        </div>
+                        <div style={{ fontSize: isMobile ? '9px' : '10px', color: '#38bdf8' }}>
+                          {isActive ? '↵ Enter for batches' : 'View batches'}
+                        </div>
                       </div>
                     </div>
-                    <div style={{ textAlign: 'right' }}>
-                      <div style={baseStyles.resultPrice}>
-                        ₹{Number(product.mrp || product.sellPrice || 0).toFixed(2)}
-                        {Number(product.packSize || 1) > 1 ? <span style={{ fontSize: '10px', fontWeight: 'normal' }}>/unit</span> : null}
-                      </div>
-                      {Number(product.packSize || 1) > 1 && product.packMrp ? (
-                        <div style={{ fontSize: '10px', color: '#94a3b8' }}>MRP: ₹{Number(product.packMrp).toFixed(2)}</div>
-                      ) : null}
-                      <div style={{ fontSize: isMobile ? '9px' : '10px', color: '#34d399' }}>+ Add</div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Batch Selector Panel (Visible after selecting a product) */}
+            {selectedProductGroup && (
+              <div
+                ref={batchSelectorRef}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  const batches = selectedProductGroup.batches || [];
+                  if (batches.length === 0) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setActiveBatchIndex((prev) => (prev + 1) % batches.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActiveBatchIndex((prev) => (prev - 1 + batches.length) % batches.length);
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSelectBatch(batches[activeBatchIndex] || batches[0]);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setSelectedProductGroup(null);
+                    searchInputRef.current?.focus();
+                  }
+                }}
+                style={{
+                  marginTop: '10px',
+                  background: '#1e293b',
+                  border: '2px solid #10b981',
+                  borderRadius: '8px',
+                  padding: '10px',
+                  outline: 'none',
+                  boxShadow: '0 8px 20px rgba(0, 0, 0, 0.45)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#34d399' }}>
+                      📦 Available Batches — {selectedProductGroup.name}
+                      {selectedProductGroup.model ? ` (${selectedProductGroup.model})` : ''}
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      Use ↑/↓ to choose batch and press <strong>Enter</strong> to go to Quantity (Esc to cancel)
                     </div>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProductGroup(null);
+                      searchInputRef.current?.focus();
+                    }}
+                    style={{
+                      background: 'rgba(148, 163, 184, 0.15)',
+                      color: '#cbd5e1',
+                      border: '1px solid #475569',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      fontSize: '11px',
+                    }}
+                  >
+                    ✕ Close
+                  </button>
+                </div>
+
+                <div style={{ maxHeight: '220px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {(selectedProductGroup.batches || []).map((batch, bIdx) => {
+                    const isBatchActive = bIdx === activeBatchIndex;
+                    return (
+                      <div
+                        key={batch.id}
+                        ref={(el) => { batchItemRefs.current[bIdx] = el; }}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectBatch(batch);
+                        }}
+                        onMouseEnter={() => setActiveBatchIndex(bIdx)}
+                        style={{
+                          padding: '9px 12px',
+                          borderRadius: '6px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          background: isBatchActive ? 'rgba(16, 185, 129, 0.2)' : '#0f172a',
+                          border: isBatchActive ? '1px solid #10b981' : '1px solid #334155',
+                          transition: 'background 0.15s',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: '700', color: '#f8fafc' }}>
+                            Batch: {batch.batchNo || 'No Batch'}
+                            <span style={{ marginLeft: '10px', fontSize: '12px', fontWeight: '500', color: '#fbbf24' }}>
+                              Exp: {formatExpiryMonthYear(batch.expiryDate) || 'N/A'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
+                            Stock: <strong style={{ color: '#34d399' }}>{batch.quantity}</strong>
+                            {Number(batch.packSize || 1) > 1 && batch.packMrp ? (
+                              <span> | Pack MRP: ₹{Number(batch.packMrp).toFixed(2)} (1×{batch.packSize}&apos;s)</span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '14px', fontWeight: '700', color: '#34d399' }}>
+                            ₹{Number(batch.mrp || batch.sellPrice || 0).toFixed(2)}
+                            {Number(batch.packSize || 1) > 1 ? <span style={{ fontSize: '10px', fontWeight: 'normal' }}>/unit</span> : null}
+                          </div>
+                          <div style={{ fontSize: '10px', color: isBatchActive ? '#6ee7b7' : '#94a3b8' }}>
+                            {isBatchActive ? '↵ Enter → Qty' : 'Select'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -2687,11 +3061,12 @@ const Bill = () => {
           {/* Barcode Scanner */}
           <div style={{ ...baseStyles.barcodeInput, marginTop: '10px' }}>
             <input
+              ref={barcodeInputRef}
               type="text"
               style={baseStyles.barcodeField}
               value={barcode}
               onChange={(e) => setBarcode(e.target.value)}
-              onKeyPress={handleBarcodeKeyPress}
+              onKeyDown={handleBarcodeKeyPress}
               placeholder="📱 Scan barcode..."
               onFocus={(e) => e.target.style.borderColor = '#10b981'}
               onBlur={(e) => e.target.style.borderColor = '#475569'}
@@ -2743,12 +3118,17 @@ const Bill = () => {
                   <div style={baseStyles.itemPrice}>₹{Number(product.sellPrice || 0).toFixed(2)}</div>
                   <div style={{ display: 'flex', alignItems: 'center' }}>
                     <input
+                      ref={(el) => {
+                        if (el) quantityInputRefs.current[product.id] = el;
+                        else delete quantityInputRefs.current[product.id];
+                      }}
                       type="number"
-                      style={{ ...baseStyles.itemQuantity, width: isMobile ? '65px' : '60px', textAlign: 'center', fontSize: isMobile ? '14px' : 'inherit' }}
+                      style={{ ...baseStyles.itemQuantity, width: isMobile ? '65px' : '65px', textAlign: 'center', fontSize: isMobile ? '14px' : 'inherit' }}
                       value={product.quantity}
                       min="0"
                       max={product.maxQuantity}
                       onChange={(e) => updateQuantity(product.id, e.target.value)}
+                      onKeyDown={(e) => moveFocusOnEnter(e, searchInputRef)}
                     />
                   </div>
                   <div style={baseStyles.itemTotal}>₹{product.total.toFixed(2)}</div>
@@ -2795,27 +3175,29 @@ const Bill = () => {
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Doctor Name:</label>
-              <input type="text" style={baseStyles.searchInput} value={doctorName} onChange={(e) => setDoctorName(e.target.value)} placeholder="Dr. Name" />
+              <input ref={doctorNameRef} type="text" style={baseStyles.searchInput} value={doctorName} onChange={(e) => setDoctorName(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, doctorRegNoRef)} placeholder="Dr. Name" />
             </div>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Doctor Reg. No.:</label>
-              <input type="text" style={baseStyles.searchInput} value={doctorRegNo} onChange={(e) => setDoctorRegNo(e.target.value)} placeholder="e.g., TNMC-12345" />
+              <input ref={doctorRegNoRef} type="text" style={baseStyles.searchInput} value={doctorRegNo} onChange={(e) => setDoctorRegNo(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, patientNameRef)} placeholder="e.g., TNMC-12345" />
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Patient Name:</label>
-              <input type="text" style={baseStyles.searchInput} value={patientName} onChange={(e) => setPatientName(e.target.value)} placeholder="Patient Name" />
+              <input ref={patientNameRef} type="text" style={baseStyles.searchInput} value={patientName} onChange={(e) => setPatientName(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, customerPhoneRef)} placeholder="Patient Name" />
             </div>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>
                 Patient / Customer Mobile:{fetchingCustomer ? ' (Searching...)' : ''}
               </label>
               <input
+                ref={customerPhoneRef}
                 type="text"
                 style={baseStyles.searchInput}
                 value={customerPhone}
                 onChange={handlePhoneChange}
+                onKeyDown={(e) => moveFocusOnEnter(e, patientAgeRef)}
                 placeholder="10-digit Mobile No."
                 maxLength={10}
               />
@@ -2824,11 +3206,11 @@ const Bill = () => {
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? '10px' : '15px', marginBottom: '15px' }}>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Patient Age:</label>
-              <input type="number" style={baseStyles.searchInput} value={patientAge} onChange={(e) => setPatientAge(e.target.value)} placeholder="Age" />
+              <input ref={patientAgeRef} type="number" style={baseStyles.searchInput} value={patientAge} onChange={(e) => setPatientAge(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, patientGenderRef)} placeholder="Age" />
             </div>
             <div style={baseStyles.searchBox}>
               <label style={baseStyles.searchLabel}>Patient Gender:</label>
-              <select style={baseStyles.searchInput} value={patientGender} onChange={(e) => setPatientGender(e.target.value)}>
+              <select ref={patientGenderRef} style={baseStyles.searchInput} value={patientGender} onChange={(e) => setPatientGender(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, customerAddressRef)}>
                 <option value="Male">Male</option>
                 <option value="Female">Female</option>
                 <option value="Other">Other</option>
@@ -2837,7 +3219,7 @@ const Bill = () => {
           </div>
           <div style={{ ...baseStyles.searchBox, marginBottom: '15px' }}>
             <label style={baseStyles.searchLabel}>Patient Address (Optional):</label>
-            <input type="text" style={baseStyles.searchInput} value={customerAddress} onChange={(e) => setCustomerAddress(e.target.value)} placeholder="Address for customer record" />
+            <input ref={customerAddressRef} type="text" style={baseStyles.searchInput} value={customerAddress} onChange={(e) => setCustomerAddress(e.target.value)} onKeyDown={(e) => moveFocusOnEnter(e, null, focusPaymentSection)} placeholder="Address for customer record" />
           </div>
           <div style={{ ...baseStyles.searchBox, border: isPrescriptionRequired ? '1px solid #ef4444' : '1px solid #334155', padding: '12px', borderRadius: '8px', background: isPrescriptionRequired ? 'rgba(239, 68, 68, 0.12)' : '#1e293b' }}>
             <label style={{ ...baseStyles.searchLabel, color: isPrescriptionRequired ? '#fca5a5' : '#cbd5e1' }}>
@@ -2887,33 +3269,33 @@ const Bill = () => {
               ref={billPaperRef}
             >
               <div className="bill-header">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: isMobile ? '8px' : '9px', marginBottom: '4px', borderBottom: '1px solid #333', paddingBottom: '4px' }}>
-                  <span style={{ fontWeight: 'bold', textDecoration: 'underline', fontSize: isMobile ? '9px' : '10px' }}>CASH BILL</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: isMobile ? '12px' : '14px', marginBottom: '5px', borderBottom: '1px solid #333', paddingBottom: '5px' }}>
+                  <span style={{ fontWeight: 'bold', textDecoration: 'underline', fontSize: isMobile ? '13px' : '15px' }}>CASH BILL</span>
                   <span style={{ fontWeight: 'bold' }}>Mob: {shopDetails.phone || defaultShopDetails.phone}</span>
                 </div>
                 <h1 style={baseStyles.billHeaderH1}>{shopDetails.name}</h1>
-                <p style={{ ...baseStyles.billHeaderP, fontWeight: 'bold', fontSize: isMobile ? '9px' : '10px' }}>{shopDetails.subtitle || defaultShopDetails.subtitle}</p>
+                <p style={{ ...baseStyles.billHeaderP, fontWeight: 'bold', fontSize: isMobile ? '12px' : '14px' }}>{shopDetails.subtitle || defaultShopDetails.subtitle}</p>
                 <p style={baseStyles.billHeaderP}>{shopDetails.address}</p>
                 {shopDetails.city && <p style={baseStyles.billHeaderP}>{shopDetails.city}</p>}
               </div>
 
-              <div className="bill-info" style={{ margin: '4px 0', padding: '2px 0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', fontSize: isMobile ? '9px' : '10px', marginBottom: '4px', gap: '4px', overflow: 'hidden' }}>
-                  <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}><strong>Bill No.</strong> <span style={{ fontSize: isMobile ? '10px' : '11px', fontWeight: 'bold', letterSpacing: '0px' }}>{billNumber}</span></span>
+              <div className="bill-info" style={{ margin: '6px 0', padding: '4px 0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', fontSize: isMobile ? '12px' : '14px', marginBottom: '6px', gap: '6px', overflow: 'hidden' }}>
+                  <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}><strong>Bill No.</strong> <span style={{ fontSize: isMobile ? '13px' : '15px', fontWeight: 'bold', letterSpacing: '0px' }}>{billNumber}</span></span>
                   <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}><strong>Date:</strong> {currentDate}</span>
                 </div>
-                <div style={{ fontSize: isMobile ? '9px' : '10px', marginBottom: '8px' }}>
+                <div style={{ fontSize: isMobile ? '12px' : '14px', marginBottom: '8px' }}>
                   <strong>Dr.</strong>&nbsp;{doctorName}{doctorRegNo ? ` (Reg: ${doctorRegNo})` : ''}
                   <div style={{ borderBottom: '1px dotted #999', marginTop: '4px' }}></div>
                 </div>
-                <div style={{ fontSize: isMobile ? '9px' : '10px', marginBottom: '8px' }}>
+                <div style={{ fontSize: isMobile ? '12px' : '14px', marginBottom: '8px' }}>
                   <strong>Name.</strong>&nbsp;{patientName}{patientAge ? `, ${patientAge}Y` : ''}{patientGender ? ` / ${patientGender}` : ''}
                   <div style={{ borderBottom: '1px dotted #999', marginTop: '4px' }}></div>
                 </div>
               </div>
 
               {/* Customer Phone */}
-              <div style={{ fontSize: isMobile ? '9px' : '10px', borderBottom: '1px dotted #999', paddingBottom: '4px', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ fontSize: isMobile ? '12px' : '14px', borderBottom: '1px dotted #999', paddingBottom: '6px', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <strong style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Mob:&nbsp;</strong>
                 <input
                   type="text"
@@ -2921,69 +3303,70 @@ const Bill = () => {
                   style={{ ...baseStyles.customerInput, marginBottom: 0, flex: 1 }}
                   value={customerPhone}
                   onChange={handlePhoneChange}
+                  onKeyDown={(e) => moveFocusOnEnter(e, paymentMethodRef)}
                   placeholder="Customer Mobile No."
                   maxLength={10}
                 />
                 <span className="print-only" style={{ display: 'none' }}>{customerPhone}</span>
               </div>
 
-              <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #333', marginTop: '4px', fontSize: isMobile ? '8px' : '9px', fontFamily: "'Courier New', monospace" }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #333', marginTop: '6px', fontSize: isMobile ? '12px' : '14px', fontFamily: "'Courier New', monospace" }}>
                 <thead>
                   <tr>
-                    <th style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'center', width: '28px' }}>Qty.</th>
-                    <th style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'center' }}>PARTICULARS</th>
-                    <th style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'center', width: '36px' }}>Batch</th>
-                    <th style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'center', width: '36px' }}>Expiry</th>
-                    <th style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'center', width: '40px' }}>MRP</th>
-                    <th style={{ border: '1px solid #333', padding: '0', fontWeight: 'bold', textAlign: 'center', width: '54px' }}>
-                      <div style={{ borderBottom: '1px solid #333', padding: '2px 3px' }}>Amount</div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '1px 4px', fontSize: isMobile ? '7px' : '8px' }}><span>Rs.</span><span>P.</span></div>
+                    <th style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', textAlign: 'center', width: '44px' }}>Qty.</th>
+                    <th style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', textAlign: 'center' }}>PARTICULARS</th>
+                    <th style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', textAlign: 'center', width: '82px' }}>Batch</th>
+                    <th style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', textAlign: 'center', width: '72px' }}>Expiry</th>
+                    <th style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', textAlign: 'center', width: '70px' }}>MRP</th>
+                    <th style={{ border: '1px solid #333', padding: '0', fontWeight: 'bold', textAlign: 'center', width: '92px' }}>
+                      <div style={{ borderBottom: '1px solid #333', padding: '3px 4px' }}>Amount</div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 5px', fontSize: isMobile ? '10px' : '12px' }}><span>Rs.</span><span>P.</span></div>
                     </th>
                   </tr>
                 </thead>
                 <tbody>
                   {activeProducts.length === 0 ? (
                     <tr>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', textAlign: 'center', height: '95px', verticalAlign: 'top' }}></td>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', height: '95px', verticalAlign: 'top' }}></td>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', height: '95px', verticalAlign: 'top' }}></td>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', height: '95px', verticalAlign: 'top' }}></td>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', height: '95px', verticalAlign: 'top' }}></td>
-                      <td style={{ border: '1px solid #333', padding: '3px 2px', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', textAlign: 'center', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', height: '95px', verticalAlign: 'top' }}></td>
+                      <td style={{ border: '1px solid #333', padding: '6px 4px', height: '95px', verticalAlign: 'top' }}></td>
                     </tr>
                   ) : (
                     activeProducts.map(product => (
                       <tr key={product.id}>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', textAlign: 'center', verticalAlign: 'top' }}>{product.quantity}</td>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', verticalAlign: 'top' }}>
-                          {product.name}
-                          {product.model && <div style={{ fontSize: isMobile ? '6px' : '7px', color: '#555' }}>{product.model}</div>}
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', textAlign: 'center', verticalAlign: 'top', fontWeight: '600' }}>{product.quantity}</td>
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', verticalAlign: 'top' }}>
+                          <span style={{ fontWeight: '600' }}>{product.name}</span>
+                          {product.model && <div style={{ fontSize: isMobile ? '10px' : '12px', color: '#444' }}>{product.model}</div>}
                         </td>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', fontSize: isMobile ? '6px' : '7px', textAlign: 'center', verticalAlign: 'top' }}>{product.batchNo}</td>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', fontSize: isMobile ? '6px' : '7px', textAlign: 'center', verticalAlign: 'top' }}>{product.expiryDate}</td>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', fontSize: isMobile ? '6px' : '7px', textAlign: 'right', verticalAlign: 'top' }}>
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', fontSize: isMobile ? '11px' : '13px', textAlign: 'center', verticalAlign: 'top' }}>{product.batchNo}</td>
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', fontSize: isMobile ? '11px' : '13px', textAlign: 'center', verticalAlign: 'top' }}>{product.expiryDate}</td>
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', fontSize: isMobile ? '11px' : '13px', textAlign: 'right', verticalAlign: 'top' }}>
                           {product.mrp ? Number(product.mrp).toFixed(2) : (product.sellPrice ? Number(product.sellPrice).toFixed(2) : '-')}
                         </td>
-                        <td style={{ border: '1px solid #333', padding: '3px 2px', textAlign: 'right', verticalAlign: 'top' }}>{product.total.toFixed(2)}</td>
+                        <td style={{ border: '1px solid #333', padding: '6px 4px', textAlign: 'right', verticalAlign: 'top', fontWeight: '600' }}>{product.total.toFixed(2)}</td>
                       </tr>
                     ))
                   )}
                 </tbody>
                 <tfoot>
                   <tr>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px' }}></td>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px', fontSize: isMobile ? '7px' : '8px' }}>E. &amp; O.E.</td>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px' }}></td>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px' }}></td>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', fontSize: isMobile ? '7px' : '8px', textAlign: 'center' }}>TOTAL</td>
-                    <td style={{ border: '1px solid #333', padding: '3px 2px', fontWeight: 'bold', textAlign: 'right' }}>{total.toFixed(2)}</td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px' }}></td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px', fontSize: isMobile ? '11px' : '13px' }}>E. &amp; O.E.</td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px' }}></td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px' }}></td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', fontSize: isMobile ? '12px' : '14px', textAlign: 'center' }}>TOTAL</td>
+                    <td style={{ border: '1px solid #333', padding: '6px 4px', fontWeight: 'bold', fontSize: isMobile ? '13px' : '15px', textAlign: 'right' }}>{total.toFixed(2)}</td>
                   </tr>
                 </tfoot>
               </table>
 
               {/* Summary */}
               {(discount > 0 || tax > 0) && (
-                <div style={{ fontSize: isMobile ? '8px' : '9px', padding: '3px 2px', borderBottom: '1px dotted #ccc' }}>
+                <div style={{ fontSize: isMobile ? '12px' : '14px', padding: '5px 4px', borderBottom: '1px dotted #ccc' }}>
                   {discount > 0 && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Discount ({discount}{discountType === 'percentage' ? '%' : '₹'}):</span><span>-₹{discountAmount.toFixed(2)}</span></div>}
                   {tax > 0 && <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Tax ({tax}{taxType === 'percentage' ? '%' : '₹'}):</span><span>+₹{taxAmount.toFixed(2)}</span></div>}
                 </div>
@@ -2993,9 +3376,11 @@ const Bill = () => {
                 <div style={baseStyles.paymentRow}>
                   <span>Payment Method:</span>
                   <select
+                    ref={paymentMethodRef}
                     style={baseStyles.paymentSelect}
                     value={paymentMethod}
                     onChange={(e) => setPaymentMethod(e.target.value)}
+                    onKeyDown={(e) => moveFocusOnEnter(e, getNextAfterPaymentMethodRef())}
                   >
                     <option value="cash">💵 Cash</option>
                     <option value="card">💳 Card</option>
@@ -3012,10 +3397,12 @@ const Bill = () => {
                         <div style={baseStyles.paymentRow}>
                           <span>Cash Received:</span>
                           <input
+                            ref={cashReceivedRef}
                             type="number"
                             style={baseStyles.paymentInput}
                             value={cashReceived}
                             onChange={(e) => handleCashPayment(e.target.value)}
+                            onKeyDown={(e) => moveFocusOnEnter(e, paidAmountRef)}
                             min="0"
                             step="0.01"
                           />
@@ -3030,25 +3417,31 @@ const Bill = () => {
                     {paymentMethod === 'card' && (
                       <>
                         <input
+                          ref={cardNumberRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={cardNumber}
                           onChange={(e) => setCardNumber(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, cardHolderNameRef)}
                           placeholder="Card Number"
                           maxLength="4"
                         />
                         <input
+                          ref={cardHolderNameRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={cardHolderName}
                           onChange={(e) => setCardHolderName(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, cardTxnIdRef)}
                           placeholder="Card Holder"
                         />
                         <input
+                          ref={cardTxnIdRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={transactionId}
                           onChange={(e) => setTransactionId(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, paidAmountRef)}
                           placeholder="Transaction ID"
                         />
                       </>
@@ -3057,17 +3450,21 @@ const Bill = () => {
                     {paymentMethod === 'upi' && (
                       <>
                         <input
+                          ref={upiIdRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={upiId}
                           onChange={(e) => setUpiId(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, upiTxnIdRef)}
                           placeholder="UPI ID"
                         />
                         <input
+                          ref={upiTxnIdRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={transactionId}
                           onChange={(e) => setTransactionId(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, paidAmountRef)}
                           placeholder="Transaction ID"
                         />
                       </>
@@ -3076,24 +3473,28 @@ const Bill = () => {
                     {paymentMethod === 'cheque' && (
                       <>
                         <input
+                          ref={chequeNumberRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={chequeNumber}
                           onChange={(e) => setChequeNumber(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, bankNameRef)}
                           placeholder="Cheque Number"
                         />
                         <input
+                          ref={bankNameRef}
                           type="text"
                           style={baseStyles.paymentDetailsInput}
                           value={bankName}
                           onChange={(e) => setBankName(e.target.value)}
+                          onKeyDown={(e) => moveFocusOnEnter(e, paidAmountRef)}
                           placeholder="Bank Name"
                         />
                       </>
                     )}
 
                     {paymentMethod === 'mixed' && (
-                      <div style={{ fontSize: isMobile ? '8px' : '9px', color: '#666' }}>
+                      <div style={{ fontSize: isMobile ? '11px' : '13px', color: '#444' }}>
                         <p>Mixed payment - Please enter details in POS</p>
                       </div>
                     )}
@@ -3103,10 +3504,12 @@ const Bill = () => {
                 <div style={baseStyles.paymentRow}>
                   <span>Paid Amount:</span>
                   <input
+                    ref={paidAmountRef}
                     type="number"
                     style={baseStyles.paymentInput}
                     value={paidAmount}
                     onChange={(e) => setPaidAmount(parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => moveFocusOnEnter(e, printBtnRef)}
                     min="0"
                     step="0.01"
                   />
@@ -3118,7 +3521,7 @@ const Bill = () => {
                     color: paymentStatus === 'paid' ? '#28a745' :
                       paymentStatus === 'partial' ? '#ffc107' : '#dc3545',
                     fontWeight: 'bold',
-                    fontSize: isMobile ? '9px' : '10px'
+                    fontSize: isMobile ? '12px' : '14px'
                   }}>
                     {paymentStatus.toUpperCase()}
                   </span>
@@ -3136,9 +3539,9 @@ const Bill = () => {
                     ...baseStyles.btn,
                     ...baseStyles.btnSecondary,
                     width: '100%',
-                    marginTop: '5px',
-                    padding: '5px',
-                    fontSize: isMobile ? '10px' : '12px'
+                    marginTop: '6px',
+                    padding: '7px',
+                    fontSize: isMobile ? '12px' : '13px'
                   }}
                   onClick={handleExactPayment}
                 >
@@ -3146,16 +3549,16 @@ const Bill = () => {
                 </button>
               </div>
 
-              <div className="bill-footer" style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #333', fontSize: isMobile ? '8px' : '9px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '6px', borderBottom: '1px dotted #ccc', paddingBottom: '4px' }}>
+              <div className="bill-footer" style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid #333', fontSize: isMobile ? '11px' : '13px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '6px', borderBottom: '1px dotted #ccc', paddingBottom: '5px' }}>
                   <div style={{ textAlign: 'left' }}>
                     <div><strong>Mob:</strong> {shopDetails.phone || defaultShopDetails.phone}</div>
-                    <p style={{ ...baseStyles.billFooterP, margin: '2px 0 0 0' }}>{shopDetails.dlNo || defaultShopDetails.dlNo}</p>
+                    <p style={{ ...baseStyles.billFooterP, margin: '3px 0 0 0' }}>{shopDetails.dlNo || defaultShopDetails.dlNo}</p>
                   </div>
                   <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-                    <div style={{ borderTop: '1px dotted #333', width: '95px', marginBottom: '3px' }}></div>
+                    <div style={{ borderTop: '1px dotted #333', width: '115px', marginBottom: '3px' }}></div>
                     <span style={{ fontWeight: 'bold', lineHeight: 1.2 }}>Signature</span>
-                    <span style={{ fontSize: isMobile ? '6.5px' : '7.5px', color: '#444', marginTop: '2px', letterSpacing: '0.2px' }}>
+                    <span style={{ fontSize: isMobile ? '10px' : '12px', color: '#444', marginTop: '2px', letterSpacing: '0.2px' }}>
                       Reg. No: 56700/A1
                     </span>
                   </div>
@@ -3171,6 +3574,7 @@ const Bill = () => {
 
           <div style={baseStyles.actionButtons} className="no-print">
             <button
+              ref={printBtnRef}
               style={{
                 ...baseStyles.btn,
                 ...baseStyles.btnPrimary,
